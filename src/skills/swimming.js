@@ -1,13 +1,14 @@
-// Swimming. The pathfinder swims (holds jump) while it's following a path,
-// but when the bot stands still in water (fighting, eating, waiting
-// between jobs) nothing keeps it up: it sinks to the bottom and starts to
-// drown. Like a player holding space, keep it at the surface.
+// Swimming. The pathfinder holds jump while it's swimming along a path, but
+// lets go whenever it stops: between jobs, while fighting or eating, and
+// every time it pauses to work out the next stretch of a path. Then the bot
+// sinks to the bottom and starts to drown. Like a player holding space,
+// keep it at the surface. (Climbing out onto the bank is in movement.js.)
 
-/** Hold jump whenever the bot is in water and nothing else is steering it. */
+/** Hold jump whenever the bot is in water. */
 export function keepAfloat (bot) {
   let floating = false
   bot.on('physicsTick', () => {
-    const shouldFloat = Boolean(bot.entity?.isInWater) && !bot.pathfinder.isMoving() && !bot.isSleeping
+    const shouldFloat = Boolean(bot.entity?.isInWater) && !bot.isSleeping
     if (shouldFloat) {
       floating = true
       bot.setControlState('jump', true)

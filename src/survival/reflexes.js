@@ -4,7 +4,9 @@
 //
 //   priority  reflex
 //   100       get out of lava (pour a water bucket if we have one)
+//    97       put out fire: pour a water bucket, or get out of the flames
 //    95       swim up before drowning
+//    92       a creeper is about to blow up: raise a shield at it, or sprint away
 //    90       run away (badly hurt, or a creeper and no weapon)
 //    85       get away from something hurting us that we can't reach
 //    80       fight back
@@ -12,7 +14,10 @@
 //    20       throw away junk when the inventory is nearly full
 
 import pathfinderPkg from 'mineflayer-pathfinder'
-import { attack, runFrom, nearestHostile, isHostile, equipWeapon, ARCHERS, REACH } from '../skills/combat.js'
+import {
+  attack, runFrom, nearestHostile, isHostile, equipWeapon, ARCHERS, REACH,
+  hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER
+} from '../skills/combat.js'
 import { keepAfloat, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { douse, hasWaterBucket } from '../skills/buckets.js'
@@ -32,6 +37,7 @@ const LOW_HEALTH_VS_ARCHERS = 10 // 5 hearts
 const LOW_AIR = 10 // of 20: surface with plenty of margin (fights underwater ate the rest)
 const HUNGRY = 14 // eat below this...
 const TOPPED_UP = 18 // ...or below this while hurt, since health only regenerates at 18+
+const FIRE_RETRY_MS = 3000 // burning with nothing to put it out: don't keep interrupting the job
 
 export class Reflexes {
   constructor (bot, { tasks, log }) {
@@ -43,6 +49,7 @@ export class Reflexes {
     this.unreachable = new Map() // mob id -> ignore it until this time
     this.inFlight = null // { priority }
     this.lastTidyAt = 0
+    this.fireTriedAt = 0
   }
 
   start () {
@@ -71,6 +78,10 @@ export class Reflexes {
     })
     // Lava does 4 damage every half second: don't wait for the next check.
     bot.on('physicsTick', () => { if (bot.entity && inLava(bot)) this.check() })
+    // Nor for a creeper that just started hissing: it blows up in 1.5 seconds.
+    bot.on('entityUpdate', (entity) => {
+      if (bot.entity && isHissing(bot, entity) && entity.position.distanceTo(bot.entity.position) <= CREEPER_DANGER) this.check()
+    })
   }
 
   check () {
@@ -92,8 +103,17 @@ export class Reflexes {
   mostUrgent () {
     const bot = this.bot
     if (inLava(bot)) return { name: 'escape lava', priority: 100, run: (s) => this.escapeLava(s) }
+    if (this.shouldPutOutFire()) return { name: 'put out fire', priority: 97, run: (s) => this.putOutFire(s) }
     if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) {
       return { name: 'swim up for air', priority: 95, run: (s) => this.swimUp(s) }
+    }
+
+    // A creeper about to blow up comes before anything else that's hostile.
+    // (Fighting one means walking up to it, and it starts hissing when close.)
+    const creeper = hissingCreeper(bot)
+    if (creeper) {
+      if (holdingShield(bot)) return { name: 'shield from creeper', priority: 92, run: (s) => shieldFrom(bot, creeper, { signal: s }) }
+      return { name: 'run from creeper', priority: 92, run: (s) => escapeCreeper(bot, creeper, { signal: s }) }
     }
 
     const recentlyHurt = Date.now() - this.lastHurtAt < 3000
@@ -216,19 +236,33 @@ export class Reflexes {
     if (isOnFire(bot) && !inLava(bot)) await this.putOutFire(signal)
   }
 
+  // Standing in flames, or burning with a way to put it out. (Lava is the
+  // lava reflex's job; it puts the fire out afterwards.)
+  shouldPutOutFire () {
+    const bot = this.bot
+    if (bot.entity.isInWater || inLava(bot)) return false
+    if (inFire(bot)) return true
+    if (!isOnFire(bot) || Date.now() - this.fireTriedAt < FIRE_RETRY_MS) return false
+    return hasWaterBucket(bot) || Boolean(nearbyWater(bot))
+  }
+
   async putOutFire (signal) {
     const bot = this.bot
+    this.fireTriedAt = Date.now()
     if (hasWaterBucket(bot)) {
       this.log('On fire: pouring water')
       await douse(bot, { signal })
       return
     }
-    const water = bot.findBlock({ matching: bot.registry.blocksByName.water.id, maxDistance: 16 })
-    if (!water) return
-    this.log(`On fire: running for the water at ${water.position}`)
+    // Water puts it out; otherwise at least get out of the flames, so the fire
+    // goes out by itself in a few seconds instead of catching us again.
+    const water = nearbyWater(bot)
+    const spot = water ? water.position : findSafeSpot(bot, 6)
+    if (!spot) return
+    this.log(water ? `On fire: running for the water at ${spot}` : `On fire: getting out of the flames to ${spot}`)
     const timer = setTimeout(() => bot.pathfinder.stop(), 8000)
     try {
-      await bot.pathfinder.goto(new goals.GoalNear(water.position.x, water.position.y, water.position.z, 0))
+      await bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z))
     } catch {
       signal.throwIfAborted()
     } finally {
@@ -260,6 +294,15 @@ function inLava (bot) {
   const feet = bot.entity.position.floored()
   return [0, 1].some((dy) => bot.blockAt(feet.offset(0, dy, 0))?.name === 'lava')
 }
+
+const nearbyWater = (bot) => bot.findBlock({ matching: bot.registry.blocksByName.water.id, maxDistance: 16 })
+
+// Flames where we stand (fire on the ground we're on, or a campfire).
+function inFire (bot) {
+  const feet = bot.entity.position.floored()
+  return [0, 1].some((dy) => FLAMES.has(bot.blockAt(feet.offset(0, dy, 0))?.name))
+}
+const FLAMES = new Set(['fire', 'soul_fire'])
 
 // Entity flag 0x01 in the first metadata byte means "on fire".
 function isOnFire (bot) {

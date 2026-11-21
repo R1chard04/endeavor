@@ -14,6 +14,10 @@ const WEAPONS = [
 export const REACH = 3 // blocks
 const SWING_EVERY_MS = 650 // a sword's full-strength cooldown is 0.625s
 const NO_ROUTE_MS = 5000 // give up once the pathfinder has found no way to the mob for this long
+// A creeper blows up 1.5 seconds after it starts hissing, and stops if you
+// get more than 7 blocks away. The blast hurts up to about 6 blocks out.
+export const CREEPER_DANGER = 7 // blocks
+const SAFE_FROM_BLAST = 9 // blocks
 
 // Hostile mobs worth fighting. Endermen and zombified piglins only attack if
 // you provoke them, so the bot leaves them alone.
@@ -64,7 +68,7 @@ export async function attack (bot, entity, {
   bot.on('path_update', onPath)
   bot.pathfinder.setGoal(new goals.GoalFollow(entity, 1.5), true) // keeps following as it moves
   // Against archers, walk in behind a raised shield, and lower it to swing.
-  const useShield = ARCHERS.has(entity.name) && bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name === 'shield'
+  const useShield = ARCHERS.has(entity.name) && holdingShield(bot)
   let shieldUp = false
   const raise = (up) => {
     if (up === shieldUp) return
@@ -96,12 +100,66 @@ export async function attack (bot, entity, {
   return !entity.isValid
 }
 
-/** Run directly away from a mob for a few seconds. */
-export async function runFrom (bot, entity, { signal, seconds = 4 } = {}) {
+/** Run directly away from a mob for a few seconds, or until `far` says we're far enough. */
+export async function runFrom (bot, entity, { signal, seconds = 4, far = () => false } = {}) {
   bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(entity, 16)), true)
   try {
-    await sleep(seconds * 1000, signal)
+    const until = Date.now() + seconds * 1000
+    while (Date.now() < until && !far()) await sleep(100, signal)
   } finally {
     bot.pathfinder.setGoal(null)
   }
+}
+
+export function holdingShield (bot) {
+  return bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name === 'shield'
+}
+
+/** Is this a creeper about to blow up: hissing, or lit with flint and steel? */
+export function isHissing (bot, entity) {
+  if (entity?.name !== 'creeper' || !entity.metadata) return false
+  const keys = bot.registry.entitiesByName.creeper?.metadataKeys ?? []
+  return entity.metadata[keys.indexOf('swell_dir')] === 1 || entity.metadata[keys.indexOf('is_ignited')] === true
+}
+
+/** The nearest creeper within `range` blocks that's about to blow up, or null. */
+export function hissingCreeper (bot, range = CREEPER_DANGER) {
+  return bot.nearestEntity((e) => isHissing(bot, e) && e.position.distanceTo(bot.entity.position) <= range)
+}
+
+/**
+ * Hold up a shield toward a hissing creeper until it has blown up (a shield
+ * facing the blast stops all of it) or calmed down.
+ */
+export async function shieldFrom (bot, creeper, { signal, maxMs = 4000 } = {}) {
+  bot.pathfinder.setGoal(null)
+  bot.clearControlStates()
+  await bot.lookAt(creeper.position.offset(0, creeper.height / 2, 0), true)
+  bot.activateItem(true) // off hand
+  try {
+    const until = Date.now() + maxMs
+    while (creeper.isValid && isHissing(bot, creeper) && Date.now() < until) {
+      await bot.lookAt(creeper.position.offset(0, creeper.height / 2, 0), true)
+      await sleep(50, signal)
+    }
+    if (!creeper.isValid) await sleep(300, signal) // the blast lands a moment after the creeper disappears
+  } finally {
+    bot.deactivateItem()
+  }
+}
+
+/**
+ * Get away from a hissing creeper, far enough that its fuse stops and the
+ * blast can't reach. If it's in reach and we hold a weapon, hit it first,
+ * like a player would: the knockback buys time, and a few rounds of this
+ * kill it. (A creeper starts hissing just as we get close enough to swing,
+ * so without the hit we'd only ever back off from it.)
+ */
+export async function escapeCreeper (bot, creeper, { signal } = {}) {
+  if (WEAPONS.includes(bot.heldItem?.name) && creeper.position.distanceTo(bot.entity.position) <= REACH) {
+    await bot.lookAt(creeper.position.offset(0, creeper.height * 0.7, 0), true)
+    bot.attack(creeper)
+  }
+  const far = () => !creeper.isValid || creeper.position.distanceTo(bot.entity.position) > SAFE_FROM_BLAST
+  await runFrom(bot, creeper, { signal, seconds: 4, far })
 }

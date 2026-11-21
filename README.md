@@ -10,8 +10,8 @@ It uses [Mineflayer](https://github.com/PrismarineJS/mineflayer), so the bot joi
 |---|---|---|
 | 1. Wood | Find trees, chop the whole trunk, pick up the logs | ✅ |
 | 2. Tools | Craft planks, sticks and a crafting table, then wooden and stone pickaxes | ✅ |
-| 3. Survive | Fight or run from mobs, eat, hunt and cook food, sleep in a bed or dig in for the night, swim (float at the surface), get out of lava and water | ✅ |
-| 4. Iron | Mine iron (lighting tunnels with torches), smelt, make an iron pickaxe, sword, shield, armor and a water bucket; wear armor, block arrows with the shield, pour water on lava, throw away junk when its inventory fills up | ✅ On its own, from stone tools to an iron pickaxe, shield, sword, water bucket and chestplate in about 10 minutes, at full health. The last three armor pieces use the same steps |
+| 3. Survive | Fight or run from mobs (hit a creeper and back off before it blows up), eat, hunt and cook food, sleep in a bed or dig in for the night, swim (float at the surface, climb out onto the bank), get out of lava, fire and water | ✅ |
+| 4. Iron | Mine iron (lighting tunnels with torches), smelt, make an iron pickaxe, sword, shield, armor and a water bucket; wear armor, block arrows and creeper blasts with the shield, pour water on lava and fire, throw away junk when its inventory fills up | ✅ On its own, from stone tools to an iron pickaxe, shield, sword, water bucket and chestplate in about 10 minutes, at full health. The last three armor pieces use the same steps |
 | 5. Diamonds | Mine at the right depth without dying | — |
 | 6. Nether | Build a portal, find a fortress, get blaze rods | — |
 | 7. Ender pearls | Trade with piglins or hunt endermen | — |
@@ -62,7 +62,7 @@ If something more important comes up, such as nightfall or hunger, it sets the c
 | `!get <item> [n]` | Get an item any way it can (mine, hunt, craft, smelt), e.g. `!get cooked beef 4` |
 | `!plan <item> [n]` | Show the steps without doing them |
 | `!give [item\|logs]` | Bring you everything, or one kind of item |
-| `!come` | Walk to you |
+| `!come` | Come to you: walks, swims (to the surface above you if you're under water), or builds a pillar up to you if you're high up (it needs dirt or stone blocks for that) |
 | `!eat` | Eat something now |
 | `!sleep` | Sleep in its bed, or dig in for the night |
 | `!inv` | List what the bot is carrying |
@@ -81,10 +81,10 @@ Settings such as the bot's name, the server address and who's allowed to give co
 
 The code is built in layers, so each new stage mostly means adding skills and goals:
 
-1. **Skills** ([src/skills/](src/skills/)) are small actions: `collect` (find blocks, break them, pick up drops), `craft`, `hunt`, `smelt`, `combat` (including raising a shield against archers), `eat`, `night` (bed or shelter), `equipment` (wearing the best armor), `buckets` (filling one, pouring it on lava), `light` (torches underground), `explore`, and helpers for stations (placing and picking up tables, furnaces and beds, carving a niche for them in tight tunnels), players and the inventory. [src/movement.js](src/movement.js) sets how the bot may dig: never next to lava.
+1. **Skills** ([src/skills/](src/skills/)) are small actions: `collect` (find blocks, break them, pick up drops), `craft`, `hunt`, `smelt`, `combat` (including raising a shield against archers and creepers), `eat`, `night` (bed or shelter), `equipment` (wearing the best armor), `buckets` (filling one, pouring it on lava or fire), `light` (torches underground), `explore`, and helpers for stations (placing and picking up tables, furnaces and beds, carving a niche for them in tight tunnels), players and the inventory. [src/movement.js](src/movement.js) sets how the bot may move: it never digs next to lava, builds with any dirt or common stone it carries, and has extra moves for water (swimming up, climbing out onto a bank, or placing a block as a step where the bank is too high). Swimming routes follow the surface, since the bot floats.
 2. **Planner** ([src/planner/planner.js](src/planner/planner.js)) works backward from a goal item. Ask for steak and it works out: cows to hunt, a furnace (8 cobblestone, so a wooden pickaxe first), and fuel (coal if it has some, planks if not). It reads recipes from `minecraft-data`, picks the cheapest options given what's nearby, and if its first choice turns out to be a dead end it tries the next one.
 3. **Executor** ([src/skills/obtain.js](src/skills/obtain.js)) does the first step of the plan, then asks for a new plan. If something unexpected happens (it chopped spruce instead of oak, a reflex interrupted it), the next plan accounts for it.
-4. **Survival reflexes** ([src/survival/reflexes.js](src/survival/reflexes.js)) are checked twice a second, every tick when in lava. They interrupt whatever is running to escape lava, swim up for air, run away, fight back, eat or throw away junk, and then the job resumes. In the background they also put on any better armor and a shield, and keep the bot afloat in water ([src/skills/swimming.js](src/skills/swimming.js)). Mobs it can't reach (deep under water, across a gap) are left alone for 30 seconds instead of chased in circles, and if one of those keeps hurting it, it moves away. The [task runner](src/tasks.js) handles interrupting and resuming.
+4. **Survival reflexes** ([src/survival/reflexes.js](src/survival/reflexes.js)) are checked twice a second, and straight away when in lava or when a creeper starts hissing. They interrupt whatever is running to escape lava, put out fire, swim up for air, shield from or get away from a creeper about to blow up, run away, fight back, eat or throw away junk, and then the job resumes. In the background they also put on any better armor and a shield, and keep the bot afloat in water ([src/skills/swimming.js](src/skills/swimming.js)). Mobs it can't reach (deep under water, across a gap) are left alone for 30 seconds instead of chased in circles, and if one of those keeps hurting it, it moves away. The [task runner](src/tasks.js) handles interrupting and resuming.
 5. **Brain** ([src/brain/](src/brain/)) picks goals when the bot plays on its own.
 
 [src/planner/sources.js](src/planner/sources.js) lists where raw items come from: blocks the bot may break (a whitelist, so it never tears down a house for planks), animals to hunt, and what to smelt. Extending it is part of each new stage.
@@ -99,7 +99,7 @@ These run without a server: the planner (plans for many situations), the task ru
 
 ## Known weak spots
 
-- **Lava** is survivable with a water bucket (it pours water and keeps full health). Without one, the leftover fire can still kill it. It never breaks blocks next to lava.
+- **Lava** is survivable with a water bucket (it pours water and keeps full health). Without one, the leftover fire can still kill it. **Fire** on the ground: it pours its water bucket, or without one steps out of the flames (into water if there's some within 16 blocks). It never breaks blocks next to lava.
 - **Water with a ceiling** (a flooded cave, an underwater tunnel) can still drown it: it floats up, but if there's rock above it has nowhere to breathe.
 - **Underground water** once drowned it mid-fight. It now skips ore that touches water, surfaces earlier and won't fight while short of air; it hasn't drowned since, but flooded caves are still the riskiest place it goes.
 - **Skeletons** are much less of a threat with a shield and armor (it won at full health in testing), but without them they can still win.

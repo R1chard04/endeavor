@@ -28,11 +28,12 @@ test('floats (holds jump) when idle in water', () => {
   assert.deepEqual(bot.controls, ['jump:true'])
 })
 
-test('leaves swimming to the pathfinder while it is moving', () => {
+test('keeps floating while the pathfinder pauses mid-route', () => {
+  // The pathfinder lets go of every control whenever it stops to replan.
   const bot = fakeBot({ moving: true })
   keepAfloat(bot)
   bot.emit('physicsTick')
-  assert.deepEqual(bot.controls, [])
+  assert.deepEqual(bot.controls, ['jump:true'])
 })
 
 test('lets go of jump once out of the water', () => {
