@@ -135,9 +135,9 @@ test('asking for a specific log means exactly that log', () => {
 })
 
 test('explains what is missing for later stages', () => {
-  const result = plan(world({ nearby: ['oak_log', 'stone'] }), {}, 'diamond_pickaxe')
+  const result = plan(world({ nearby: ['oak_log', 'stone'] }), {}, 'blaze_rod')
   assert.equal(result.ok, false)
-  assert.match(result.reason, /Diamond/)
+  assert.match(result.reason, /Blaze Rod/)
 })
 
 // --- hunting and smelting -------------------------------------------------
@@ -245,4 +245,35 @@ test('describes steps in plain English', () => {
   const lines = result.steps.map((s) => describeStep(s, mcData))
   assert.equal(lines[0], 'Collect 3 logs (any wood)')
   assert.equal(lines.at(-1), 'Craft 1 × Stone Pickaxe')
+})
+
+// --- stage 5: the Nether portal ----------------------------------------------
+
+test('a diamond pickaxe: mine diamonds with the iron pickaxe, then craft it', () => {
+  const result = plan(world({ nearby: ['oak_log', 'stone'] }), { iron_pickaxe: 1, crafting_table: 1 }, 'diamond_pickaxe')
+  assert.ok(result.ok, result.reason)
+  const steps = types(result)
+  assert.equal(steps.at(-1), 'craft:diamond_pickaxe')
+  assert.equal(result.steps.find((s) => s.item === 'diamond').count, 3)
+})
+
+test('diamonds need an iron pickaxe first', () => {
+  const result = plan(world({ nearby: ['oak_log', 'stone', 'iron_ore', 'coal_ore'] }), { stone_pickaxe: 1 }, 'diamond')
+  assert.ok(result.ok, result.reason)
+  const steps = types(result)
+  assert.ok(steps.indexOf('craft:iron_pickaxe') < steps.indexOf('collect:diamond'))
+})
+
+test('flint and steel: flint from gravel and an iron ingot', () => {
+  const result = plan(world({ nearby: ['gravel'] }), { iron_ingot: 1 }, 'flint_and_steel')
+  assert.ok(result.ok, result.reason)
+  assert.deepEqual(types(result), ['collect:flint', 'craft:flint_and_steel'])
+})
+
+test('obsidian needs a diamond pickaxe', () => {
+  const result = plan(world({ nearby: ['oak_log', 'stone'] }), { iron_pickaxe: 1, crafting_table: 1 }, 'obsidian', 10)
+  assert.ok(result.ok, result.reason)
+  const steps = types(result)
+  assert.ok(steps.indexOf('craft:diamond_pickaxe') < steps.indexOf('collect:obsidian'))
+  assert.equal(gather.depths.get('diamond'), -50, 'and diamonds are looked for deep down')
 })

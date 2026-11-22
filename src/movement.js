@@ -6,6 +6,42 @@ import Move from 'mineflayer-pathfinder/lib/move.js'
 const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
 const CARDINALS = [{ x: -1, z: 0 }, { x: 1, z: 0 }, { x: 0, z: -1 }, { x: 0, z: 1 }]
+const PLACE_COST = 3 // a step costs 1; swimming one, 2
+
+/**
+ * Work out the whole route to `goal` without moving. (The pathfinder's own
+ * goto walks along half-planned routes while it's still searching, so it can
+ * end up somewhere it can't get on from, like the water under a player high
+ * above it.) With `blocks`, pretend we carry that many building blocks, to
+ * see how many a route takes. Resolves to the pathfinder's { status, path }.
+ */
+export async function planRoute (bot, goal, { blocks, signal, timeout } = {}) {
+  const movements = bot.pathfinder.movements
+  const options = { timeout, optimizePath: false }
+  if (blocks !== undefined) options.startMove = startWith(bot, movements, blocks)
+  let result
+  for (const step of bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, options)) {
+    result = step.result
+    if (result.status !== 'partial') break
+    signal?.throwIfAborted()
+    await new Promise((resolve) => setImmediate(resolve)) // keep moving and answering the server meanwhile
+  }
+  return result
+}
+
+/** How many blocks a planned route puts down. */
+export function blocksPlaced (path) {
+  return path.reduce((n, move) => n + move.toPlace.filter((p) => !p.useOne).length, 0)
+}
+
+// The pathfinder's starting point (as it works it out), with `blocks` to build with.
+function startWith (bot, movements, blocks) {
+  const pos = bot.entity.position
+  const feet = pos.floored()
+  const b = bot.blockAt(feet)
+  const onPartBlock = b && pos.y - feet.y > 0.001 && bot.entity.onGround && !movements.emptyBlocks.has(b.type)
+  return new Move(feet.x, feet.y + (onPartBlock ? 1 : 0), feet.z, blocks, 0)
+}
 
 // Blocks the pathfinder may build with, to tower up or bridge a gap, most
 // expendable first. Its default is dirt and cobblestone only, so a bot that
@@ -18,6 +54,10 @@ export const SCAFFOLDING = [
 export function createMovements (bot) {
   const movements = new Movements(bot)
   movements.allowParkour = false // fewer falls into ravines
+  // Building blocks run out, so building costs more than swimming or walking
+  // the long way: by default bridging across a lake cost the same as swimming
+  // it. Now it swims as far as it can and only builds the rest.
+  movements.placeCost = PLACE_COST
   movements.scafoldingBlocks = SCAFFOLDING // (sic: the pathfinder's spelling)
     .map((name) => bot.registry.itemsByName[name]?.id)
     .filter((id) => id !== undefined)
@@ -51,6 +91,14 @@ export function createMovements (bot) {
   // forever), so don't plan any digging from deep water.
   const getNeighbors = movements.getNeighbors.bind(movements)
   movements.getNeighbors = (node) => {
+    // At the top of its bob a floating bot's feet are in the air above the
+    // water, and the pathfinder starts from there: it planned to put a block
+    // down to stand on, which can't be done while floating, and waited for
+    // ever. Plan from the water it's floating in. (Only where it is now: on
+    // the way, a block it plans to put in the water still looks like water.)
+    if (floatingAbove(movements, node)) {
+      return movements.getNeighbors(new Move(node.x, node.y - 1, node.z, node.remainingBlocks, node.cost))
+    }
     if (!isWater(movements.getBlock(node, 0, 0, 0))) return getNeighbors(node)
     const up = swimUp(movements, node)
     if (up) return [up] // under the surface: we float up, whatever we planned
@@ -65,6 +113,15 @@ export function createMovements (bot) {
 // Water, and the plants that only grow in it (you swim through those too).
 const WATERY = new Set(['water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
 export const isWater = (block) => WATERY.has(block?.name)
+
+// Is the bot right here, in water, but with its feet bobbed up into the air above it?
+function floatingAbove (movements, node) {
+  const { position, isInWater } = movements.bot.entity
+  if (!isInWater) return false
+  const feet = position.floored()
+  return feet.x === node.x && feet.y === node.y && feet.z === node.z &&
+    isWater(movements.getBlock(node, 0, -1, 0)) && !isWater(movements.getBlock(node, 0, 0, 0))
+}
 
 // The top water block above this one (no higher than maxY): where a swimmer floats.
 function surfaceAbove (movements, block, maxY = Infinity) {

@@ -3,11 +3,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import pathfinderPkg from 'mineflayer-pathfinder'
 import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { Vec3 } from 'vec3'
-import { createMovements } from '../src/movement.js'
+import { createMovements, planRoute, blocksPlaced } from '../src/movement.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -104,4 +106,70 @@ test('builds with cobbled deepslate and other stone, not only dirt and cobblesto
   assert.equal(movements.countScaffoldingItems(), 35, 'planks are for crafting, not building')
   const [tower] = movesTo(movements.getNeighbors(at(0, 64, 0, movements.countScaffoldingItems())), 0, 65, 0)
   assert.ok(tower, 'can tower up')
+})
+
+// The real pathfinder on a fake world, planning without moving.
+function plannerAt (world, at, blocks) {
+  const bot = Object.assign(new EventEmitter(), fakeBot(world, blocks ? [['dirt', blocks]] : []))
+  bot.entity = { position: at, onGround: true, effects: {}, height: 1.8 }
+  bot.clearControlStates = () => {}
+  bot.setControlState = () => {}
+  pathfinderPkg.pathfinder(bot)
+  bot.pathfinder.setMovements(createMovements(bot))
+  return bot
+}
+
+// A lake 61 blocks wide (x) and `width` across (z), water from y = 58 to 62,
+// with stone banks up to the surface. `pillar` sticks up out of it.
+function lake ({ width = 5, pillar } = {}) {
+  return (pos) => {
+    if (pillar && pos.x === pillar.x && pos.z === pillar.z && pos.y >= 58 && pos.y <= pillar.top) return 'stone'
+    if (pos.y < 58) return 'stone'
+    const inLake = Math.abs(pos.x) <= 30 && pos.z >= 0 && pos.z < width
+    if (inLake) return pos.y <= 62 ? 'water' : 'air'
+    return pos.y <= 62 ? 'stone' : 'air'
+  }
+}
+
+const { GoalBeside } = await import('../src/skills/players.js')
+
+test('swims across water rather than bridging it, even with blocks to spare', async () => {
+  const bot = plannerAt(lake(), new Vec3(0.5, 63, -1.5), 20)
+  const route = await planRoute(bot, new GoalBeside(new Vec3(0.5, 63, 6.5)))
+  assert.equal(route.status, 'success')
+  assert.equal(blocksPlaced(route.path), 0)
+  assert.ok(route.path.some((m) => m.z >= 0 && m.z < 5 && m.y === 62), 'through the water, at the surface')
+})
+
+test('to a player up on a pillar in a lake: swims over, then builds up beside it', async () => {
+  const pillar = { x: 0, z: 10, top: 65 } // the player stands on it at y = 66
+  const bot = plannerAt(lake({ width: 21, pillar }), new Vec3(0.5, 63, -1.5), 20)
+  const route = await planRoute(bot, new GoalBeside(new Vec3(0.5, 66, 10.5)))
+  assert.equal(route.status, 'success')
+  // A step against the pillar and three up, not a bridge 10 blocks out.
+  assert.equal(blocksPlaced(route.path), 4)
+})
+
+test('with too few blocks there is no way, and pretending to have more says how many it takes', async () => {
+  const pillar = { x: 0, z: 10, top: 65 }
+  const bot = plannerAt(lake({ width: 21, pillar }), new Vec3(0.5, 63, -1.5), 2)
+  const goal = new GoalBeside(new Vec3(0.5, 66, 10.5))
+  assert.notEqual((await planRoute(bot, goal, { timeout: 2000 })).status, 'success')
+  const route = await planRoute(bot, goal, { blocks: 256 })
+  assert.equal(route.status, 'success')
+  assert.equal(blocksPlaced(route.path), 4)
+})
+
+test('counts the blocks a route puts down, not doors it opens', () => {
+  const path = [new Move(0, 0, 0, 0, 0, [], [{ x: 0 }]), new Move(0, 0, 0, 0, 0, [], [{ x: 0, useOne: true }]), new Move(0, 0, 0, 0, 0, [], [{ x: 0 }, { x: 1 }])]
+  assert.equal(blocksPlaced(path), 3)
+})
+
+test('floating at the top of a bob (feet just above the water), plans from the water, not from the air', () => {
+  const bot = fakeBot(pool(), [['cobblestone', 10]])
+  bot.entity = { position: new Vec3(2.5, 63, 2.5), isInWater: true, effects: {} }
+  const movements = createMovements(bot)
+  const moves = movements.getNeighbors(at(2, 63, 2, 10))
+  assert.ok(movesTo(moves, 3, 62, 2).length === 1, 'swims on along the surface')
+  assert.deepEqual(moves.filter((m) => m.toPlace.length > 0), [], 'no block to put down (impossible while floating)')
 })

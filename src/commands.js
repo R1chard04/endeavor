@@ -5,9 +5,10 @@ import { obtain, planFor } from './skills/obtain.js'
 import { comeTo, giveTo } from './skills/players.js'
 import { countItem, inventorySummary } from './skills/inventory.js'
 import { eat } from './skills/eat.js'
-import { hasBed, sleepInBed, shelter } from './skills/night.js'
+import { hasBed, sleepInBed, shelter, noNightHere } from './skills/night.js'
 import { gearSummary } from './skills/equipment.js'
 import { describeStep } from './planner/planner.js'
+import { makePortal } from './skills/portal.js'
 
 const PREFIX = '!'
 
@@ -20,16 +21,18 @@ const HELP = [
   '!come - walk to you',
   '!give [item|logs] - bring you everything, or just one kind of item',
   '!eat - eat something now',
-  '!sleep - sleep in my bed, or dig in for the night',
+  '!portal - build and light a Nether portal here (I get the obsidian and flint and steel first)',
+  '!sleep - sleep in my bed, or dig in for the night (I also go to bed by myself at night when idle)',
   '!inv - list what I am carrying',
-  '!stop - stop what I am doing (including !auto)'
+  '!stop - stop what I am doing (including !auto, and going to bed tonight)'
 ]
 
 /**
  * @param ctx.setAuto - turn autonomous play on or off
  * @param ctx.afterJob - called when a chat job finishes (to resume autonomous play)
+ * @param ctx.stayUp - !stop: don't go to bed by ourselves for the rest of the night
  */
-export function createCommandHandler (bot, { gather, tasks, brain, config, log, say, setAuto, afterJob = () => {} }) {
+export function createCommandHandler (bot, { gather, tasks, brain, config, log, say, setAuto, afterJob = () => {}, stayUp = () => {} }) {
   const opts = (signal) => ({ signal, log, say })
   // Run a job from chat. Jobs may be interrupted by reflexes and restarted,
   // so each one works out what's left to do when it (re)starts.
@@ -73,7 +76,7 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
     },
 
     come (args, username) {
-      job(`come to ${username}`, () => comeTo(bot, username))
+      job(`come to ${username}`, (signal) => comeTo(bot, username, { gather, ...opts(signal) }))
     },
 
     give (args, username) {
@@ -83,8 +86,8 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
         : what === 'logs' || what === 'wood'
           ? (name) => gather.logs.includes(name)
           : (name) => name === what
-      job(`give ${what || 'everything'} to ${username}`, async () => {
-        const given = await giveTo(bot, username, which)
+      job(`give ${what || 'everything'} to ${username}`, async (signal) => {
+        const given = await giveTo(bot, username, which, { gather, ...opts(signal) })
         if (given === 0) say(`I don't have any ${what || 'items'}`)
       })
     },
@@ -95,7 +98,13 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
       })
     },
 
+    portal () {
+      job('build a Nether portal', (signal) => makePortal(bot, gather, opts(signal)))
+    },
+
     sleep () {
+      const nowhere = noNightHere(bot)
+      if (nowhere) return say(nowhere)
       job('sleep', (signal) => hasBed(bot) ? sleepInBed(bot, opts(signal)) : shelter(bot, opts(signal)))
     },
 
@@ -105,6 +114,7 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
 
     async stop () {
       setAuto(false)
+      stayUp()
       if (!tasks.busy) return say("I'm not doing anything")
       await tasks.stop()
       say('Stopped')

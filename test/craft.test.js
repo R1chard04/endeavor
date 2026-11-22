@@ -1,0 +1,58 @@
+// Crafting in the 2x2 grid with a fake bot: nothing is left in the grid
+// when a craft goes wrong, and a craft that gave nothing says so.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import minecraftData from 'minecraft-data'
+import { craft } from '../src/skills/craft.js'
+import { countItem } from '../src/skills/inventory.js'
+import { MC_VERSION } from '../src/config.js'
+
+const registry = minecraftData(MC_VERSION)
+
+/** @param craftOnce - what happens on the server when the bot crafts (gets the inventory and the grid) */
+function fakeBot (items, craftOnce) {
+  const bot = new EventEmitter()
+  const inv = new Map(Object.entries(items))
+  const grid = new Map() // what the server has in the 2x2 grid
+  Object.assign(bot, {
+    registry,
+    sent: [],
+    inventory: { id: 0, items: () => [...inv].filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id })) },
+    // Closing the inventory hands back what's in the grid, as the server does for a player.
+    _client: {
+      write (name) {
+        bot.sent.push(name)
+        if (name === 'close_window') for (const [k, n] of grid) { inv.set(k, (inv.get(k) ?? 0) + n); grid.delete(k) }
+      }
+    },
+    _syncWindow: async () => {},
+    recipesFor: () => [{ requiresTable: false, result: { count: 4 } }],
+    craft: async () => craftOnce(inv, grid)
+  })
+  return bot
+}
+
+test('crafting in the grid gets in step with the server first', async () => {
+  const bot = fakeBot({ oak_log: 1 }, (inv) => { inv.set('oak_log', 0); inv.set('oak_planks', 4) })
+  await craft(bot, 'oak_planks', 1)
+  assert.deepEqual(bot.sent, ['close_window'])
+  assert.equal(countItem(bot, 'oak_planks'), 4)
+})
+
+test('a craft that times out leaves nothing in the grid (it used to lose the log, then loop)', async () => {
+  const bot = fakeBot({ oak_log: 1 }, (inv, grid) => {
+    inv.set('oak_log', 0)
+    grid.set('oak_log', 1) // the log went into the grid and stayed there
+    throw new Error('Event updateSlot:0 did not fire within timeout of 20000ms')
+  })
+  await assert.rejects(craft(bot, 'oak_planks', 1), /did not fire/)
+  assert.equal(countItem(bot, 'oak_log'), 1, 'the log is back')
+})
+
+test("a craft that gave nothing says so, and the ingredients come back", async () => {
+  const bot = fakeBot({ oak_planks: 2 }, (inv, grid) => { inv.set('oak_planks', 0); grid.set('oak_planks', 2) })
+  await assert.rejects(craft(bot, 'stick', 1), /Crafting Stick didn't work/)
+  assert.equal(countItem(bot, 'oak_planks'), 2)
+})

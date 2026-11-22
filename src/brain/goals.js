@@ -9,6 +9,7 @@ import { obtain } from '../skills/obtain.js'
 import { foodSupply } from '../skills/eat.js'
 import { isNight, hasBed, sleepInBed, shelter } from '../skills/night.js'
 import { hasArmor, hasShield } from '../skills/equipment.js'
+import { hasPortal, makePortal } from '../skills/portal.js'
 
 const TIERS = ['wooden', 'stone', 'golden', 'copper', 'iron', 'diamond', 'netherite']
 const TIER_RANK = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
@@ -86,7 +87,13 @@ export function buildGoals (bot, { gather, log, say }) {
     milestone('an iron chestplate', () => hasArmor(bot, 'torso', 'iron'), get('iron_chestplate')),
     milestone('iron leggings', () => hasArmor(bot, 'legs', 'iron'), get('iron_leggings')),
     milestone('iron boots', () => hasArmor(bot, 'feet', 'iron'), get('iron_boots')),
-    milestone('an iron helmet', () => hasArmor(bot, 'head', 'iron'), get('iron_helmet'))
+    milestone('an iron helmet', () => hasArmor(bot, 'head', 'iron'), get('iron_helmet')),
+
+    // Stage 5: a way into the Nether. Obsidian takes a diamond pickaxe to
+    // mine (the bot makes it from lava), and flint and steel lights the portal.
+    milestone('a diamond pickaxe', () => hasTool(bot, 'pickaxe', 'diamond'), get('diamond_pickaxe')),
+    milestone('a flint and steel', () => countItem(bot, 'flint_and_steel') > 0, get('flint_and_steel')),
+    milestone('a Nether portal', () => hasPortal(bot), (signal) => makePortal(bot, gather, opts(signal)))
   ]
 }
 

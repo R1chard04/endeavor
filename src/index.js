@@ -12,9 +12,11 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
 import { createMovements } from './movement.js'
+import { fixRegistry } from './registry.js'
 import { buildGatherData } from './planner/sources.js'
 import { TaskRunner } from './tasks.js'
 import { Reflexes } from './survival/reflexes.js'
+import { Bedtime } from './survival/bedtime.js'
 import { Brain } from './brain/brain.js'
 import { createCommandHandler, parseItem } from './commands.js'
 import { collect } from './skills/collect.js'
@@ -63,6 +65,7 @@ function connect () {
   bot.once('spawn', async () => {
     // The world arrives in chunks after spawning; look around only once it's here.
     await bot.waitForChunksToLoad()
+    fixRegistry(bot.registry)
 
     bot.pathfinder.setMovements(createMovements(bot))
     // Ore is often 30+ blocks down; give the pathfinder longer to plan a dig route.
@@ -75,6 +78,8 @@ function connect () {
     const tasks = new TaskRunner(bot, { log, say })
     const brain = new Brain(bot, { gather, log, say })
     new Reflexes(bot, { tasks, log }).start()
+    const bedtime = new Bedtime(bot, { tasks, isIdle: () => !state.auto && !tasks.busy, log, say })
+    bedtime.start()
 
     const playOnMyOwn = () => tasks.run('play on my own', (signal) => brain.run(signal))
     const setAuto = (on) => {
@@ -84,7 +89,7 @@ function connect () {
     // After a chat job finishes, go back to playing if we were.
     const afterJob = () => { if (state.auto && !tasks.busy) playOnMyOwn() }
 
-    bot.on('chat', createCommandHandler(bot, { gather, tasks, brain, config, log, say, setAuto, afterJob }))
+    bot.on('chat', createCommandHandler(bot, { gather, tasks, brain, config, log, say, setAuto, afterJob, stayUp: () => bedtime.stayUpTonight() }))
     bot.on('death', () => {
       say('I died!')
       tasks.stop()

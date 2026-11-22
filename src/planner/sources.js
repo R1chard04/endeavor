@@ -36,6 +36,12 @@ const SMELTS = {
   stone: 'cobblestone'
 }
 
+// Items found mostly deep down: if none is in sight, head down to about this
+// height to look (the bot sees 64 blocks around it). Diamonds are most common
+// near the bottom of the world, and lava (for making obsidian) sits at y = -55
+// in deep caves.
+const DEPTHS = { diamond: -50, obsidian: -50 }
+
 // item -> an empty container you fill from a block in the world
 const FILLS = {
   water_bucket: { container: 'bucket', block: 'water' }
@@ -51,6 +57,7 @@ const FILLS = {
  *   fuels: { item: string, smelts: number }[],
  *   rarity: Map<string, number>,
  *   groups: Map<string, { label: string, members: string[] }>,
+ *   depths: Map<string, number>,
  *   logs: string[],
  *   planks: string[]
  * }}
@@ -61,6 +68,7 @@ const FILLS = {
  *   fuels:   what can burn, and how many items each one smelts
  *   rarity:  item name -> how much harder than usual it is to find (1 = common)
  *   groups:  item name -> every item that can stand in for it when gathering
+ *   depths:  item name -> how far down to go looking for it
  */
 export function buildGatherData (mcData) {
   const sources = new Map()
@@ -89,6 +97,11 @@ export function buildGatherData (mcData) {
   add('gravel', ['gravel'], 1.5)
   add('coal', ['coal_ore', 'deepslate_coal_ore'], 2)
   add('raw_iron', ['iron_ore', 'deepslate_iron_ore'], 3)
+  // Stage 5, the Nether portal. Gravel drops flint one time in ten.
+  add('flint', ['gravel'], 4)
+  add('diamond', ['diamond_ore', 'deepslate_diamond_ore'], 6)
+  // Obsidian is rare as it is; the bot also makes it from lava (collect.js).
+  add('obsidian', ['obsidian'], 6)
 
   const hunts = new Map()
   for (const [item, hunt] of Object.entries(HUNTS)) {
@@ -129,5 +142,7 @@ export function buildGatherData (mcData) {
   const woolGroup = { label: 'wool (any color)', members: wools }
   for (const wool of wools) groups.set(wool, woolGroup)
 
-  return { sources, hunts, smelts, fills, fuels, rarity, groups, logs, planks }
+  const depths = new Map(Object.entries(DEPTHS).filter(([item]) => sources.has(item)))
+
+  return { sources, hunts, smelts, fills, fuels, rarity, groups, depths, logs, planks }
 }

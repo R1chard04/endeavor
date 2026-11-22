@@ -3,15 +3,47 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
-import { findStation, placeNearby, goNear, pickUp } from './stations.js'
+import { placeNearby, goNear, pickUp } from './stations.js'
+import { nearestHostile } from './combat.js'
 import { sleep, waitFor } from '../util.js'
 
 const { goals } = pathfinderPkg
 
-/** True from dusk until dawn, when monsters spawn (and beds work). */
+const DUSK = 12541 // beds work, and monsters spawn, from here...
+const DAWN = 23458 // ...until here
+const DANGER_RANGE = 12 // blocks: don't settle down for the night with a monster this close
+const PLACES = { the_nether: 'the Nether', the_end: 'the End' }
+const PICK_UP_WHEN_WOKEN_MS = 4000 // under the task runner's wait for a stopped job
+
+/**
+ * True from dusk until dawn in the overworld, when monsters spawn and beds
+ * work. The Nether and the End have no night (their clock follows the
+ * overworld's, but it doesn't matter there), and beds explode in them.
+ */
 export function isNight (bot) {
+  if (bot.game.dimension !== 'overworld') return false
   const t = bot.time.timeOfDay
-  return t >= 12541 && t <= 23458
+  return t >= DUSK && t <= DAWN
+}
+
+/** Which night it is: they're numbered from the start of the world. */
+export function nightNumber (bot) {
+  return Math.floor((bot.time.time - DUSK) / 24000)
+}
+
+/** Why we can't sleep (or dig in) in this dimension at all, or null. */
+export function noNightHere (bot) {
+  if (bot.game.dimension === 'overworld') return null
+  return `There's no night in ${PLACES[bot.game.dimension] ?? bot.game.dimension}, and beds explode there`
+}
+
+/** Why it isn't safe to settle down for the night right now, or null if it is. */
+export function danger (bot) {
+  if (bot.entity.isInWater) return "I'm in the water"
+  if (bot.entity.isInLava) return "I'm in lava"
+  const mob = nearestHostile(bot, DANGER_RANGE)
+  if (mob) return `there's a ${mob.name.replace(/_/g, ' ')} nearby`
+  return null
 }
 
 /** Morning is when the sun is up properly and zombies are burning. */
@@ -31,25 +63,47 @@ function bedHalves (bot, pos) {
   return n
 }
 
-export function hasBed (bot) {
-  return bot.inventory.items().some((i) => i.name.endsWith('_bed')) ||
-    Boolean(findStation(bot, bedBlockNames(bot), 16))
+const bedItem = (bot) => bot.inventory.items().find((i) => i.name.endsWith('_bed'))
+
+// A bed nearby that nobody is sleeping in.
+function freeBed (bot) {
+  const ids = bedBlockNames(bot).map((name) => bot.registry.blocksByName[name].id)
+  return bot.findBlock({ matching: ids, maxDistance: 16, useExtraInfo: (b) => !bot.parseBedMetadata(b).occupied })
 }
 
-/** Put a bed down (or use one nearby), sleep until morning, then take it along. */
+export function hasBed (bot) {
+  return Boolean(bedItem(bot)) || Boolean(freeBed(bot))
+}
+
+/**
+ * Sleep until morning: in our own bed if we carry one (put down, then taken
+ * along in the morning), otherwise in a free one nearby. Our own first, so
+ * we don't take the bed of a player who wants to sleep too.
+ */
 export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
-  let bed = findStation(bot, bedBlockNames(bot), 16)
+  const nowhere = noNightHere(bot)
+  if (nowhere) throw new Error(nowhere)
+  const why = danger(bot)
+  if (why) throw new Error(`I can't go to bed yet: ${why}`)
+
+  let bed = null
   let placed = false
-  if (!bed) {
-    const item = bot.inventory.items().find((i) => i.name.endsWith('_bed'))
-    if (!item) throw new Error("I don't have a bed")
+  const item = bedItem(bot)
+  if (item) {
     log('Placing my bed')
-    const foot = await placeNearby(bot, item.name, { twoLong: true, log })
-    placed = true
-    // The server sends the bed's two halves separately; wait for both.
-    await waitFor(bot, () => bedHalves(bot, foot.position) === 2, 2000)
-    bed = bot.blockAt(foot.position)
+    try {
+      const foot = await placeNearby(bot, item.name, { twoLong: true, log })
+      placed = true
+      // The server sends the bed's two halves separately; wait for both.
+      await waitFor(bot, () => bedHalves(bot, foot.position) === 2, 2000)
+      bed = bot.blockAt(foot.position)
+    } catch (err) {
+      signal?.throwIfAborted()
+      log(`Couldn't place my bed (${err.message}); looking for another`)
+    }
   }
+  bed ??= freeBed(bot)
+  if (!bed) throw new Error(item ? "I couldn't find room for my bed" : "I don't have a bed")
   try {
     await goNear(bot, bed.position, 1)
     await bot.sleep(bed) // throws if monsters are close; the reflexes deal with them first
@@ -57,7 +111,16 @@ export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
     while (bot.isSleeping && !isMorning(bot)) await sleep(1000, signal)
   } finally {
     if (bot.isSleeping) await bot.wake().catch(() => {})
-    if (placed && !signal?.aborted) await pickUp(bot, bed, log)
+    // Take our bed along, also when a command or !stop woke us: it's right
+    // next to us. Quickly then, since the next job is waiting to start.
+    if (placed) {
+      const timer = signal?.aborted && setTimeout(() => bot.collectBlock.cancelTask().catch(() => {}), PICK_UP_WHEN_WOKEN_MS)
+      try {
+        await pickUp(bot, bed, log)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
   }
 }
 
@@ -66,6 +129,8 @@ export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
  * wait for morning in the dark. Mobs can't reach us in a sealed 1x1 hole.
  */
 export async function shelter (bot, { signal, log = () => {} } = {}) {
+  const nowhere = noNightHere(bot)
+  if (nowhere) throw new Error(nowhere)
   const spot = findShelterSpot(bot)
   if (!spot) throw new Error("I couldn't find solid ground to dig a shelter in")
   log(`Digging in for the night at ${spot}`)
