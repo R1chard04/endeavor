@@ -18,17 +18,19 @@ import {
   attack, runFrom, nearestHostile, isHostile, equipWeapon, ARCHERS, REACH,
   hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER
 } from '../skills/combat.js'
-import { keepAfloat, isSubmerged } from '../skills/swimming.js'
+import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { douse, hasWaterBucket } from '../skills/buckets.js'
 import { wearBestGear } from '../skills/equipment.js'
 import { needsTidying, tossJunk } from '../skills/inventory.js'
-import { sleep } from '../util.js'
+import { sleep, waitFor } from '../util.js'
+import { SCAFFOLDING } from '../movement.js'
+import { Vec3 } from 'vec3'
 
 const { goals } = pathfinderPkg
 const CHECK_EVERY_MS = 500
 const HOUSEKEEPING_MS = 3000
-const TIDY_EVERY_MS = 60_000
+const TIDY_EVERY_MS = 30_000 // (mining also throws junk away as it goes; this is for the rest)
 const IGNORE_UNREACHABLE_MS = 30_000 // leave a mob we couldn't reach alone this long
 const FIGHT_RANGE = 8 // attack hostile mobs this close
 const ALERT_RANGE = 16 // ...or this close if one just hurt us (skeletons shoot from range)
@@ -55,6 +57,9 @@ export class Reflexes {
   start () {
     const bot = this.bot
     keepAfloat(bot)
+    steerAgainstCurrents(bot)
+    holdAgainstCurrents(bot)
+    stopCurrentsWhenStuck(bot, { log: this.log })
     bot.on('entityHurt', (entity, source) => {
       if (entity !== bot.entity) return
       this.lastHurtAt = Date.now()
@@ -120,7 +125,7 @@ export class Reflexes {
     const threat = nearestHostile(bot, recentlyHurt ? ALERT_RANGE : FIGHT_RANGE, (e) => this.outOfReach(e))
     if (threat) {
       const unarmed = !hasWeapon(bot)
-      if (bot.health <= retreatAt(threat) || (threat.name === 'creeper' && unarmed)) {
+      if (bot.health <= retreatAt(bot, threat) || (threat.name === 'creeper' && unarmed)) {
         return { name: `run from ${threat.name}`, priority: 90, run: (s) => this.flee(threat, s) }
       }
       return { name: `fight ${threat.name}`, priority: 80, run: (s) => this.fight(s) }
@@ -168,7 +173,7 @@ export class Reflexes {
     let mob
     while ((mob = nearestHostile(bot, ALERT_RANGE, (e) => this.outOfReach(e)))) {
       signal.throwIfAborted()
-      if (bot.health <= retreatAt(mob)) return // the flee reflex takes over
+      if (bot.health <= retreatAt(bot, mob)) return // the flee reflex takes over
       if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) return // breathe first
       const gone = await attack(bot, mob, { signal, giveUpAfterMs: 20_000 })
       if (!gone && mob.isValid) {
@@ -204,11 +209,24 @@ export class Reflexes {
   // steer straight at the nearest safe spot and sprint-jump until we're out.
   async escapeLava (signal) {
     const bot = this.bot
-    // With a water bucket, pour it at our feet: the lava turns to stone and the fire goes out.
-    if (hasWaterBucket(bot)) {
+    // Walled in (a hole, often with lava pouring in from above): climb out at
+    // once. Pouring water there is no use, the lava keeps coming, and every
+    // second in lava costs about 5 health (it spent 3 seconds pouring water
+    // at the bottom of a hole once, and died).
+    if (walledIn(bot)) await this.climbOutOfHole(signal)
+    if (!inLava(bot)) {
+      if (isOnFire(bot)) await this.putOutFire(signal)
+      return
+    }
+    // Standing in still lava (a pool), with a water bucket: pour it at our
+    // feet. The lava around turns to stone, and the fire goes out.
+    if (hasWaterBucket(bot) && lavaSourceAt(bot, bot.entity.position.floored())) {
       this.log(`In lava with ${Math.round(bot.health)} health: pouring water`)
-      await douse(bot, { signal })
-      if (!inLava(bot)) return
+      await douse(bot, { signal, done: () => !inLava(bot) })
+      if (!inLava(bot)) {
+        if (isOnFire(bot)) await this.putOutFire(signal)
+        return
+      }
     }
     const safe = findSafeSpot(bot, 6)
     if (!safe) {
@@ -218,14 +236,21 @@ export class Reflexes {
     }
     const target = safe.offset(0.5, 0, 0.5)
     this.log(`In lava with ${Math.round(bot.health)} health, heading for ${safe}`)
-    const until = Date.now() + 6000
+    const started = Date.now()
+    let climbed = false
     try {
-      while (Date.now() < until) {
+      while (Date.now() - started < 6000) {
         await bot.lookAt(target.offset(0, bot.entity.height, 0), true)
         for (const c of ['forward', 'sprint', 'jump']) bot.setControlState(c, true)
         // Don't stop at the edge: lava flows up to 3 blocks and would catch us.
         const p = bot.entity.position
         if (!inLava(bot) && Math.hypot(target.x - p.x, target.z - p.z) < 0.8) break
+        // Still in it after a second and a half: stuck. Build up out of it.
+        if (!climbed && inLava(bot) && Date.now() - started > 1500) {
+          climbed = true
+          for (const c of ['forward', 'sprint', 'jump']) bot.setControlState(c, false)
+          await this.climbOutOfHole(signal)
+        }
         await sleep(50, signal)
       }
     } finally {
@@ -244,6 +269,38 @@ export class Reflexes {
     if (inFire(bot)) return true
     if (!isOnFire(bot) || Date.now() - this.fireTriedAt < FIRE_RETRY_MS) return false
     return hasWaterBucket(bot) || Boolean(nearbyWater(bot))
+  }
+
+  // Out of a hole full of lava: hold jump (lava lifts us, slowly), and each
+  // time we've risen a block, put one under us so we don't sink back (lava
+  // can be built in, like water). Ends once we're out or can walk out.
+  async climbOutOfHole (signal) {
+    const bot = this.bot
+    this.log(`In a lava hole with ${Math.round(bot.health)} health: climbing out`)
+    const block = bot.inventory.items().find((item) => SCAFFOLDING.includes(item.name))
+    if (block) {
+      await bot.equip(block, 'hand')
+      await bot.look(bot.entity.yaw, -Math.PI / 2, true) // straight down, to build under us
+    }
+    bot.setControlState('jump', true)
+    try {
+      const until = Date.now() + 5000
+      let floorY = bot.entity.position.floored().y - 1
+      while (Date.now() < until && inLava(bot) && walledIn(bot)) {
+        signal?.throwIfAborted()
+        const y = bot.entity.position.y
+        const below = bot.blockAt(new Vec3(Math.floor(bot.entity.position.x), floorY, Math.floor(bot.entity.position.z)))
+        if (block && y >= floorY + 2 && below?.boundingBox === 'block' && bot.heldItem?.name === block.name) {
+          bot.placeBlock(below, new Vec3(0, 1, 0)).catch(() => {}) // don't wait: keep rising
+          floorY++
+        } else if (below?.boundingBox !== 'block') {
+          floorY = Math.floor(y) - 1 // sank or rose past it: keep track
+        }
+        await sleep(50, signal)
+      }
+    } finally {
+      bot.setControlState('jump', false)
+    }
   }
 
   async putOutFire (signal) {
@@ -284,8 +341,23 @@ export class Reflexes {
 }
 
 // Archers keep shooting while you chase them, so back off from them sooner.
-function retreatAt (mob) {
-  return ARCHERS.has(mob.name) ? LOW_HEALTH_VS_ARCHERS : LOW_HEALTH
+// Unless we have a shield: running turns our back to them, the one side it
+// can't cover; facing them behind it is safer.
+export function retreatAt (bot, mob) {
+  return ARCHERS.has(mob.name) && !holdingShield(bot) ? LOW_HEALTH_VS_ARCHERS : LOW_HEALTH
+}
+
+// No way out sideways: every side at our feet and at head height is solid.
+function walledIn (bot) {
+  const feet = bot.entity.position.floored()
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) =>
+    [0, 1].some((dy) => bot.blockAt(feet.offset(dx, dy, dz))?.boundingBox === 'block'))
+}
+
+// Still lava here (a full block of it, not lava flowing past).
+function lavaSourceAt (bot, pos) {
+  const block = bot.blockAt(pos)
+  return block?.name === 'lava' && Number(block.getProperties().level) === 0
 }
 
 // The physics flag can be stale right after a respawn, so also check for an actual lava block.

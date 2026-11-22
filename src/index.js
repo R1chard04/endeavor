@@ -12,7 +12,7 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
 import { createMovements } from './movement.js'
-import { fixRegistry } from './registry.js'
+import { fixRegistry, fixToolPlugin } from './fixes.js'
 import { buildGatherData } from './planner/sources.js'
 import { TaskRunner } from './tasks.js'
 import { Reflexes } from './survival/reflexes.js'
@@ -66,6 +66,7 @@ function connect () {
     // The world arrives in chunks after spawning; look around only once it's here.
     await bot.waitForChunksToLoad()
     fixRegistry(bot.registry)
+    fixToolPlugin(bot)
 
     bot.pathfinder.setMovements(createMovements(bot))
     // Ore is often 30+ blocks down; give the pathfinder longer to plan a dig route.

@@ -1,10 +1,11 @@
 // Collect items by finding the blocks that drop them, walking over, breaking
 // them and picking up the drops. Stage 1 (wood) is this skill on its own.
 
-import { countItem } from './inventory.js'
+import { countItem, tossJunk, junkToToss } from './inventory.js'
 import { explore } from './explore.js'
 import { lightUpIfDark } from './light.js'
-import { castObsidian, canCastObsidian } from './obsidian.js'
+import { castObsidian, castRatherThanMine, lavaOnlyBelow, mineObsidianOverLava } from './obsidian.js'
+import { fillBucket, findStillWater } from './buckets.js'
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 
@@ -13,6 +14,7 @@ const { goals } = pathfinderPkg
 const SEARCH_RADIUS = 64
 const MAX_EXPLORES = 6
 const TARGET_TIME_LIMIT_MS = 90_000 // digging down to deep ore can legitimately take a while
+const PICKUP_TIME_LIMIT_MS = 6000 // after the block is dug
 const DESCEND_TIME_LIMIT_MS = 4 * 60_000 // digging down 100+ blocks
 const MAX_CAST_FAILURES = 3
 // A block further than this (deep ore, through solid rock) is dug toward in
@@ -22,6 +24,7 @@ const FAR = 16
 const LEG = 8
 const LEG_TIME_LIMIT_MS = 60_000
 const APPROACH_TIME_LIMIT_MS = 6 * 60_000
+const NEXT_TO = 2 // close enough that digging has opened up a side of the block
 
 /**
  * Collect `count` more of any of `items`.
@@ -50,9 +53,15 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
   while (countItem(bot, items) < target) {
     signal?.throwIfAborted()
 
+    // Obsidian takes a water bucket (to make it, or to mine it off lava). Out
+    // of water, with an empty bucket and water close by: fill up first.
+    if (items.includes('obsidian') && countItem(bot, 'water_bucket') === 0 && countItem(bot, 'bucket') > 0 && findStillWater(bot, 8)) {
+      await fillBucket(bot, { signal, log }).catch((err) => { signal?.throwIfAborted(); log(`Couldn't refill my bucket: ${err.message}`) })
+    }
+
     const block = findNearest(bot, blockIds, skipped)
-    // No obsidian about: make some from lava.
-    if (!block && items.includes('obsidian') && castFailures < MAX_CAST_FAILURES && canCastObsidian(bot, lavaOutOfReach)) {
+    // Obsidian: make it from lava whenever there's lava in sight (see obsidian.js).
+    if (items.includes('obsidian') && castFailures < MAX_CAST_FAILURES && castRatherThanMine(bot, block, lavaOutOfReach)) {
       try {
         if (await castObsidian(bot, { signal, log, skip: lavaOutOfReach })) castFailures = 0
         else castFailures++
@@ -78,6 +87,30 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
       continue
     }
 
+    // The collect plugin won't pick anything up with no slot free: it wants a
+    // chest to empty into, and failed at once on every block in sight
+    // ("There are no defined chest locations!"). Make room first.
+    if (bot.inventory.emptySlotCount() === 0) {
+      const tossed = await tossJunk(bot)
+      if (tossed > 0) log(`Inventory full: threw away ${tossed} junk`)
+      if (bot.inventory.emptySlotCount() === 0) throw new Error('My inventory is full, and none of it is junk')
+    }
+
+    // Our pickaxe can wear out partway through (seen live, digging deep for
+    // diamonds): stop, so the plan makes a new one first.
+    if (!canHarvest(bot, block)) throw new Error(`I have nothing that can mine ${block.displayName ?? block.name} any more`)
+
+    if (block.name === 'obsidian' && lavaOnlyBelow(bot, block.position)) {
+      const got = await mineObsidianOverLava(bot, block, { signal, log }).catch((err) => {
+        signal?.throwIfAborted()
+        log(`Couldn't mine the obsidian at ${block.position}: ${err.message}`)
+        return false
+      })
+      if (got) explores = 0
+      else skipped.add(block.position.toString())
+      continue
+    }
+
     const before = countItem(bot, items)
     // For a tree or an ore vein, take every touching block of the same kind in one go.
     const targets = gather.logs.includes(block.name) || block.name.endsWith('_ore')
@@ -86,7 +119,13 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
     log(`Going for ${targets.length} ${block.name} at ${block.position}`)
 
     try {
-      if (block.position.distanceTo(bot.entity.position) > FAR) await approach(bot, block.position, { signal, log })
+      // A block with no open side can't be seen from anywhere, so the collect
+      // plugin spent ten seconds looking for a spot to see it from, then gave
+      // up. Dig right up to it first. Far ones too, a leg at a time.
+      const buried = !hasOpenSide(bot, block.position)
+      if (buried || block.position.distanceTo(bot.entity.position) > FAR) {
+        await approach(bot, block.position, { signal, log, near: buried ? NEXT_TO : FAR / 2 })
+      }
       await collectWithTimeout(bot, targets, signal)
     } catch (err) {
       signal?.throwIfAborted()
@@ -99,6 +138,7 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
     } else {
       skipped.add(block.position.toString())
     }
+    await tidyUp(bot, log) // mining is where the junk comes from
   }
 }
 
@@ -107,21 +147,45 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
 // right away if our task is cancelled.
 async function collectWithTimeout (bot, targets, signal) {
   let timer
+  let watch
   let onAbort
+  let pickingUp = false
   const giveUp = new Promise((resolve, reject) => {
     timer = setTimeout(() => reject(new Error('it was taking too long')), TARGET_TIME_LIMIT_MS)
     onAbort = () => reject(signal.reason ?? new Error('stopped'))
     signal?.addEventListener('abort', onAbort, { once: true })
+    // Once the blocks are dug, give their drops a few seconds to be picked
+    // up. The plugin chases every drop: gravel that popped up onto a pile we
+    // couldn't climb (when all we wanted was the flint) took it 90 seconds.
+    let dugAt = null
+    watch = setInterval(() => {
+      if (!targets.every((b) => bot.blockAt(b.position)?.type !== b.type)) return
+      dugAt ??= Date.now()
+      if (Date.now() - dugAt > PICKUP_TIME_LIMIT_MS) {
+        pickingUp = true
+        resolve()
+      }
+    }, 250)
   })
   try {
     await Promise.race([bot.collectBlock.collect(targets, { ignoreNoPath: true }), giveUp])
+    if (pickingUp) abandonCollect(bot) // stop chasing the drops
   } catch (err) {
     abandonCollect(bot)
     throw err
   } finally {
     clearTimeout(timer)
+    clearInterval(watch)
     signal?.removeEventListener('abort', onAbort)
   }
+}
+
+// Throw away mined junk as we go, behind us: it's no use to us, and every
+// kind of it takes up a slot of its own.
+async function tidyUp (bot, log) {
+  if (junkToToss(bot.inventory.items()).length === 0) return
+  const tossed = await tossJunk(bot, { behind: true }).catch(() => 0)
+  if (tossed > 0) log(`Threw away ${tossed} junk`)
 }
 
 // Dig down to about `y`, slanting like a staircase (the pathfinder finds
@@ -163,6 +227,7 @@ export async function approach (bot, target, { signal, log = () => {}, near = FA
       }
       if (bot.entity.position.distanceTo(target) < from.distanceTo(target) - 1) {
         moved = true
+        await tidyUp(bot, log) // a leg of tunnel's worth of stone
         break
       }
     }
@@ -178,7 +243,7 @@ export function abandonCollect (bot) {
   bot.emit('collectBlock_finished') // release anyone waiting on the stuck collect
 }
 
-function findNearest (bot, blockIds, skipped) {
+export function findNearest (bot, blockIds, skipped = new Set()) {
   let positions = bot.findBlocks({ matching: blockIds, maxDistance: SEARCH_RADIUS, count: 64 })
   // findBlocks stops once the nearest chunk sections give it enough, which
   // misses closer blocks just across a section border (seen live: it went for
@@ -196,12 +261,31 @@ function findNearest (bot, blockIds, skipped) {
     // (it killed the bot in testing). There's plenty of dry ore; skip it.
     if (block.name.endsWith('_ore') && touches(bot, pos, 'water')) continue
     // Next to lava, the lava runs into the hole and the drop burns in it.
-    if (touches(bot, pos, 'lava')) continue
+    // Obsidian with lava only under it (the usual kind) we can still mine, with water.
+    const overLava = block.name === 'obsidian' && lavaOnlyBelow(bot, pos) && countItem(bot, 'water_bucket') > 0
+    if (touches(bot, pos, 'lava') && !overLava) continue
     // Don't take apart a portal.
     if (block.name === 'obsidian' && touches(bot, pos, 'nether_portal')) continue
+    // Nor anything the pathfinder won't break, like gravel with more gravel
+    // on top (it would fall): the collect plugin drops those at once, and
+    // going for them one after another, the bot just twitched from block to
+    // block. Once the top one's dug, the one under it is fine.
+    if (!bot.pathfinder.movements.safeToBreak(block)) continue
     return block
   }
   return null
+}
+
+/** Is any side of this block open (not up against a full solid block), so it can be seen? */
+export function hasOpenSide (bot, pos) {
+  return [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+    .some(([dx, dy, dz]) => bot.blockAt(pos.offset(dx, dy, dz))?.boundingBox !== 'block')
+}
+
+/** Do we carry a tool that gets the drop from this block (if it needs one)? */
+export function canHarvest (bot, block) {
+  if (!block.harvestTools) return true
+  return bot.inventory.items().some((item) => block.harvestTools[item.type])
 }
 
 function touches (bot, pos, name) {

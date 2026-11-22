@@ -21,23 +21,49 @@ export function inventoryMap (bot) {
 // runs low it throws these away. Some blocks are worth keeping up to a point:
 // cobblestone for furnaces and tools, dirt and cobblestone for stepping
 // blocks and sealing shelters.
+// (Not flint: it's for flint and steel.)
 const JUNK = new Set([
-  'granite', 'diorite', 'andesite', 'tuff', 'calcite', 'gravel', 'flint', 'sandstone',
-  'netherrack', 'pointed_dripstone', 'dripstone_block', 'wheat_seeds'
+  'granite', 'diorite', 'andesite', 'tuff', 'calcite', 'gravel', 'sandstone',
+  'netherrack', 'pointed_dripstone', 'dripstone_block', 'wheat_seeds',
+  // Cave and forest clutter it picks up on the way and never uses.
+  'moss_block', 'moss_carpet', 'leaf_litter', 'azalea', 'flowering_azalea', 'hanging_roots',
+  'glow_lichen', 'small_dripleaf', 'big_dripleaf', 'spore_blossom', 'cobweb', 'smooth_basalt',
+  'basalt', 'clay_ball', 'bone', 'rotten_flesh', 'spider_eye', 'dead_bush', 'short_grass', 'fern',
+  // No use for these yet: no bow, no enchanting, no TNT.
+  'arrow', 'lapis_lazuli', 'gunpowder', 'amethyst_shard', 'red_sand', 'mossy_cobblestone'
 ])
-const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16 }
-const MIN_FREE_SLOTS = 6
+const TOOL_TIERS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
+const TOOL_KINDS = ['pickaxe', 'axe', 'shovel', 'sword', 'hoe']
+const OUTGROWN_BELOW = TOOL_TIERS.indexOf('iron') // once it holds iron or better, tools below that are junk
+const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 4 }
+// Throw junk away once fewer slots than this are free. Each kind of junk
+// takes a slot of its own (granite, diorite, tuff, gravel...), so mining
+// soon fills the inventory with it.
+const MIN_FREE_SLOTS = 12
 
 /** What to throw away from a list of items, as [{ name, count }]. */
 export function junkToToss (items) {
   const totals = new Map()
   for (const item of items) totals.set(item.name, (totals.get(item.name) ?? 0) + item.count)
   const toss = []
+  const outgrown = outgrownTools([...totals.keys()])
   for (const [name, count] of totals) {
-    if (JUNK.has(name)) toss.push({ name, count })
+    if (JUNK.has(name) || outgrown.has(name)) toss.push({ name, count })
     else if (KEEP_UP_TO[name] !== undefined && count > KEEP_UP_TO[name]) toss.push({ name, count: count - KEEP_UP_TO[name] })
   }
   return toss
+}
+
+// Wooden, gold, stone and copper tools of a kind we also have in iron or better.
+function outgrownTools (names) {
+  const tierOf = (name) => TOOL_TIERS.indexOf(name.split('_')[0])
+  const outgrown = new Set()
+  for (const kind of TOOL_KINDS) {
+    const tools = names.filter((n) => n.endsWith(`_${kind}`) && n.split('_').slice(1).join('_') === kind && tierOf(n) >= 0)
+    if (!tools.some((n) => tierOf(n) >= OUTGROWN_BELOW)) continue
+    for (const n of tools) if (tierOf(n) < OUTGROWN_BELOW) outgrown.add(n)
+  }
+  return outgrown
 }
 
 /** Is the inventory getting full, with junk we could throw away? */
@@ -46,11 +72,12 @@ export function needsTidying (bot) {
 }
 
 /**
- * Throw the junk away. Aim up and forward so it lands out of reach:
- * dropped at our feet, we'd just pick it up again. Returns how many items went.
+ * Throw the junk away. Aim up so it lands out of reach: dropped at our feet,
+ * we'd just pick it up again. With `behind`, throw it back the way we came,
+ * not ahead where we're going. Returns how many items went.
  */
-export async function tossJunk (bot) {
-  await bot.look(bot.entity.yaw, 0.6, true) // about 35 degrees up
+export async function tossJunk (bot, { behind = false } = {}) {
+  await bot.look(bot.entity.yaw + (behind ? Math.PI : 0), 0.6, true) // about 35 degrees up
   let tossed = 0
   for (const { name, count } of junkToToss(bot.inventory.items())) {
     await bot.toss(bot.registry.itemsByName[name].id, null, count)

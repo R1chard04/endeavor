@@ -21,13 +21,14 @@ export async function hunt (bot, mobs, items, count, { signal, log = () => {} } 
   while (countItem(bot, items) < target) {
     signal?.throwIfAborted()
     const prey = bot.nearestEntity((e) =>
-      mobs.includes(e.name) && !gaveUpOn.has(e.id) && !isBaby(bot, e) &&
+      mobs.includes(e.name) && !gaveUpOn.has(e.id) && !isBaby(bot, e) && !isNamed(bot, e) &&
       e.position.distanceTo(bot.entity.position) <= SEARCH_RADIUS)
 
     if (!prey) {
-      if (explores >= MAX_EXPLORES) throw new Error(`I couldn't find any ${mobs.join(' or ')} around here`)
+      const what = mobs.length > 2 ? 'animals to hunt' : mobs.join(' or ')
+      if (explores >= MAX_EXPLORES) throw new Error(`I couldn't find any ${what} around here`)
       explores++
-      log(`No ${mobs.join('/')} in sight. Exploring (${explores}/${MAX_EXPLORES})...`)
+      log(`No ${what} in sight. Exploring (${explores}/${MAX_EXPLORES})...`)
       await explore(bot, { signal })
       continue
     }
@@ -41,6 +42,12 @@ export async function hunt (bot, mobs, items, count, { signal, log = () => {} } 
     explores = 0
     await pickUpDrops(bot, prey.position, { signal })
   }
+}
+
+// Someone's pet: it has a name tag.
+export function isNamed (bot, entity) {
+  const index = bot.registry.entitiesByName[entity.name]?.metadataKeys?.indexOf('custom_name')
+  return index >= 0 && Boolean(entity.metadata?.[index])
 }
 
 // Baby animals drop nothing, so don't bother.

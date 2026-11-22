@@ -7,6 +7,7 @@ const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
 const CARDINALS = [{ x: -1, z: 0 }, { x: 1, z: 0 }, { x: 0, z: -1 }, { x: 0, z: 1 }]
 const PLACE_COST = 3 // a step costs 1; swimming one, 2
+const CURRENT_COST = 3 // extra, for a step through flowing water
 
 /**
  * Work out the whole route to `goal` without moving. (The pathfinder's own
@@ -91,13 +92,19 @@ export function createMovements (bot) {
   // forever), so don't plan any digging from deep water.
   const getNeighbors = movements.getNeighbors.bind(movements)
   movements.getNeighbors = (node) => {
+    const moves = neighborsOf(node)
+    // Flowing water pushes the bot off its route: go around it if that's not far.
+    for (const move of moves) if (flowingWater(movements.getBlock(move, 0, 0, 0))) move.cost += CURRENT_COST
+    return moves
+  }
+  const neighborsOf = (node) => {
     // At the top of its bob a floating bot's feet are in the air above the
     // water, and the pathfinder starts from there: it planned to put a block
     // down to stand on, which can't be done while floating, and waited for
     // ever. Plan from the water it's floating in. (Only where it is now: on
     // the way, a block it plans to put in the water still looks like water.)
     if (floatingAbove(movements, node)) {
-      return movements.getNeighbors(new Move(node.x, node.y - 1, node.z, node.remainingBlocks, node.cost))
+      return neighborsOf(new Move(node.x, node.y - 1, node.z, node.remainingBlocks, node.cost))
     }
     if (!isWater(movements.getBlock(node, 0, 0, 0))) return getNeighbors(node)
     const up = swimUp(movements, node)
@@ -113,6 +120,7 @@ export function createMovements (bot) {
 // Water, and the plants that only grow in it (you swim through those too).
 const WATERY = new Set(['water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
 export const isWater = (block) => WATERY.has(block?.name)
+const flowingWater = (block) => block?.name === 'water' && Number(block.getProperties().level) !== 0
 
 // Is the bot right here, in water, but with its feet bobbed up into the air above it?
 function floatingAbove (movements, node) {

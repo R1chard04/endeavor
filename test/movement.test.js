@@ -35,7 +35,9 @@ function fakeBot (world, inventory = []) {
     pathfinder: { bestHarvestTool: () => null }, // bare hands
     inventory: { items: () => inventory.map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id })) },
     blockAt (pos) {
-      const block = Block.fromStateId(registry.blocksByName[world(pos)].defaultState, 0)
+      // "water@3": water that has flowed 3 blocks.
+      const [name, level] = world(pos).split('@')
+      const block = Block.fromStateId(level ? registry.blocksByName[name].minStateId + Number(level) : registry.blocksByName[name].defaultState, 0)
       block.position = new Vec3(pos.x, pos.y, pos.z)
       return block
     }
@@ -172,4 +174,10 @@ test('floating at the top of a bob (feet just above the water), plans from the w
   const moves = movements.getNeighbors(at(2, 63, 2, 10))
   assert.ok(movesTo(moves, 3, 62, 2).length === 1, 'swims on along the surface')
   assert.deepEqual(moves.filter((m) => m.toPlace.length > 0), [], 'no block to put down (impossible while floating)')
+})
+
+test('a step through flowing water costs more, so routes go around currents where they can', () => {
+  const stream = (level) => (pos) => { const name = pool()(pos); return name === 'water' && level ? `water@${level}` : name }
+  const costTo = (world) => movesTo(createMovements(fakeBot(world)).getNeighbors(at(2, 62, 2)), 3, 62, 2)[0].cost
+  assert.ok(costTo(stream(2)) > costTo(stream(0)) + 2)
 })

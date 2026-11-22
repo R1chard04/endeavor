@@ -13,6 +13,10 @@ const WEAPONS = [
 ]
 export const REACH = 3 // blocks
 const SWING_EVERY_MS = 650 // a sword's full-strength cooldown is 0.625s
+const TICK_MS = 50
+// A melee mob this close is about to hit: have the shield up. Further off,
+// keep it down: walking with it up is as slow as sneaking, and they come to us.
+const SHIELD_UP_WITHIN = REACH + 2
 const NO_ROUTE_MS = 5000 // give up once the pathfinder has found no way to the mob for this long
 // A creeper blows up 1.5 seconds after it starts hissing, and stops if you
 // get more than 7 blocks away. The blast hurts up to about 6 blocks out.
@@ -53,7 +57,8 @@ export async function attack (bot, entity, {
   signal,
   giveUpAfterMs = 30_000,
   noRouteMs = NO_ROUTE_MS,
-  swingEveryMs = SWING_EVERY_MS
+  swingEveryMs = SWING_EVERY_MS,
+  tickMs = TICK_MS
 } = {}) {
   if (!reachableInWater(bot, entity)) return false
   await equipWeapon(bot)
@@ -67,8 +72,13 @@ export async function attack (bot, entity, {
   }
   bot.on('path_update', onPath)
   bot.pathfinder.setGoal(new goals.GoalFollow(entity, 1.5), true) // keeps following as it moves
-  // Against archers, walk in behind a raised shield, and lower it to swing.
-  const useShield = ARCHERS.has(entity.name) && holdingShield(bot)
+  // With a shield, keep it up facing the mob and lower it only to swing:
+  // it stops arrows, blaze fireballs and melee hits from the front. Against
+  // archers, walk in behind it too.
+  const useShield = holdingShield(bot)
+  const archer = ARCHERS.has(entity.name)
+  const tick = Math.min(tickMs, swingEveryMs)
+  let lastSwing = 0
   let shieldUp = false
   const raise = (up) => {
     if (up === shieldUp) return
@@ -80,17 +90,26 @@ export async function attack (bot, entity, {
   try {
     while (entity.isValid && Date.now() - started < giveUpAfterMs) {
       signal?.throwIfAborted()
-      if (bot.entity.position.distanceTo(entity.position) <= REACH) {
-        raise(false)
-        await bot.lookAt(entity.position.offset(0, entity.height * 0.7, 0), true)
+      const distance = bot.entity.position.distanceTo(entity.position)
+      const aim = entity.position.offset(0, entity.height * 0.7, 0)
+      if (distance <= REACH && Date.now() - lastSwing >= swingEveryMs) {
+        raise(false) // can't swing with the shield up
+        await bot.lookAt(aim, true)
         bot.attack(entity)
+        lastSwing = Date.now()
+      } else if (distance <= REACH) {
+        // Waiting for the sword to recharge: block, facing it.
+        if (useShield) {
+          await bot.lookAt(aim, true)
+          raise(true)
+        }
       } else {
-        if (useShield) raise(true)
+        if (useShield) raise(archer || distance <= SHIELD_UP_WITHIN)
         // Give up if it dived out of reach, or the pathfinder keeps finding no way to it.
         if (!reachableInWater(bot, entity)) break
         if (noRouteSince !== null && Date.now() - noRouteSince > noRouteMs) break
       }
-      await sleep(swingEveryMs, signal)
+      await sleep(tick, signal)
     }
   } finally {
     raise(false)

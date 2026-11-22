@@ -8,7 +8,8 @@ import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import { Vec3 } from 'vec3'
 import { layout, chooseSite, obsidianFor, buildPortal } from '../src/skills/portal.js'
-import { castingSpot, castObsidian } from '../src/skills/obsidian.js'
+import { castingSpot, castObsidian, castRatherThanMine, mineObsidianOverLava, lavaOnlyBelow } from '../src/skills/obsidian.js'
+import { findStillWater } from '../src/skills/buckets.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -47,9 +48,18 @@ function fakeBot ({ ground = 'grass_block', blocks = {}, items = {}, at = new Ve
       if (name === 'lava' || name === 'water') block.getProperties = () => ({ level: 0 })
       return block
     },
-    findBlock ({ matching, useExtraInfo }) {
+    findBlocks ({ matching, maxDistance = 16, count = 1 }) {
+      const found = []
+      for (const [key, name] of world) {
+        const pos = new Vec3(...key.split(',').map(Number))
+        if ([matching].flat().includes(registry.blocksByName[name].id) && pos.distanceTo(bot.entity.position.floored()) <= maxDistance) found.push(pos)
+      }
+      return found.sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position)).slice(0, count)
+    },
+    findBlock ({ matching, useExtraInfo, maxDistance = 16 }) {
       for (const [key, name] of world) {
         const block = bot.blockAt(new Vec3(...key.split(',').map(Number)))
+        if (block.position.distanceTo(bot.entity.position.floored()) > maxDistance) continue
         if ([matching].flat().includes(registry.blocksByName[name].id) && (!useExtraInfo || useExtraInfo(block))) return block
       }
       return null
@@ -193,9 +203,60 @@ test('makes obsidian: scoop lava, pour it ahead, water in front of it, take the 
 test("skips lava it couldn't scoop up, and tries other lava", async () => {
   const bot = fakeBot({ ground: 'stone', blocks: { '10,63,10': 'lava', '-12,63,4': 'lava' }, items: { bucket: 1, water_bucket: 1, diamond_pickaxe: 1 } })
   const scoop = bot.activateItem
-  bot.activateItem = () => { if (!(bot.held === 'bucket' && bot.looking.floored().x === 10)) scoop() } // that pool is out of reach
+  bot.activateItem = () => { if (!(bot.held === 'bucket' && bot.looking.floored().x === -12)) scoop() } // the nearer pool is out of reach
   const skip = new Set()
   await assert.rejects(castObsidian(bot, { skip }), /couldn't scoop up the lava/)
   assert.equal(await castObsidian(bot, { skip }), true)
-  assert.equal(bot.nameAt(new Vec3(-12, 63, 4)), 'air', 'used the other pool')
+  assert.equal(bot.nameAt(new Vec3(10, 63, 10)), 'air', 'used the other pool')
+})
+
+test("won't make obsidian with lava close by (the water it pours pushes it back, into the lava)", () => {
+  assert.equal(castingSpot(fakeBot({ ground: 'stone', blocks: { '-2,64,0': 'lava' } })), null)
+  assert.ok(castingSpot(fakeBot({ ground: 'stone', blocks: { '-9,64,0': 'lava' } })), 'far enough off')
+})
+
+test("fills a bucket from water open to the sky, not water under the ground it can't reach", () => {
+  const bot = fakeBot({ ground: 'stone', blocks: { '2,62,0': 'water', '4,63,0': 'water' } }) // the first is buried
+  assert.deepEqual(findStillWater(bot).position, new Vec3(4, 63, 0))
+  assert.equal(findStillWater(bot, 48, new Set(['(4, 63, 0)'])), null, 'and skips water that already failed')
+})
+
+test('makes obsidian from lava in sight rather than walking off to natural obsidian, unless that is right here', () => {
+  const bot = fakeBot({ ground: 'stone', blocks: { '10,63,10': 'lava' }, items: { bucket: 1, water_bucket: 1 } })
+  const natural = (x) => ({ position: new Vec3(x, 64, 0) })
+  assert.equal(castRatherThanMine(bot, natural(20)), true, 'natural obsidian 20 blocks off: make it instead')
+  assert.equal(castRatherThanMine(bot, null), true)
+  assert.equal(castRatherThanMine(bot, natural(3)), false, 'right here: just mine it')
+  const noBuckets = fakeBot({ ground: 'stone', blocks: { '10,63,10': 'lava' } })
+  assert.equal(castRatherThanMine(noBuckets, natural(20)), false, 'without both buckets, natural it is')
+})
+
+test('scoops lava it can get at: by the bank of its pool, not lava behind a wall or under a ceiling', async () => {
+  const { findLavaToScoop } = await import('../src/skills/obsidian.js')
+  // Closest lava, (3, 63, 0), has stone over it; the next, (6, 63, 0), is out
+  // in the open with stone ground beside it.
+  const bot = fakeBot({ ground: 'stone', blocks: { '3,63,0': 'lava', '3,64,0': 'stone', '6,63,0': 'lava' } })
+  const found = findLavaToScoop(bot)
+  assert.deepEqual(found.lava.position, new Vec3(6, 63, 0))
+  assert.equal(bot.blockAt(found.stand.offset(0, -1, 0)).name, 'stone', 'standing on the bank')
+  assert.equal(found.stand.y, 64)
+})
+
+test('obsidian over lava: water on top first, mine it, take the water back', async () => {
+  const bot = fakeBot({ ground: 'stone', blocks: { '2,63,0': 'obsidian', '2,62,0': 'lava' }, items: { water_bucket: 1, diamond_pickaxe: 1 } })
+  const block = bot.blockAt(new Vec3(2, 63, 0))
+  assert.equal(lavaOnlyBelow(bot, block.position), true)
+  const poured = []
+  const use = bot.activateItem
+  bot.activateItem = () => { poured.push(`${bot.held} at ${bot.looking.floored()}`); use() }
+  assert.equal(await mineObsidianOverLava(bot, block), true)
+  assert.equal(poured[0], 'water_bucket at (2, 64, 0)', 'water on top of it before digging')
+  const have = Object.fromEntries(bot.inventory.items().map((i) => [i.name, i.count]))
+  assert.equal(have.obsidian, 1)
+  assert.equal(have.water_bucket, 1, 'and the water back')
+})
+
+test('obsidian with lava beside it is still left alone (the lava would pour in)', () => {
+  const bot = fakeBot({ ground: 'stone', blocks: { '2,63,0': 'obsidian', '2,62,0': 'lava', '3,63,0': 'lava' } })
+  assert.equal(lavaOnlyBelow(bot, new Vec3(2, 63, 0)), false)
 })

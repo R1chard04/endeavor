@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
-import { Reflexes } from '../src/survival/reflexes.js'
+import { Reflexes, retreatAt } from '../src/survival/reflexes.js'
 import { isHissing, shieldFrom } from '../src/skills/combat.js'
 import { MC_VERSION } from '../src/config.js'
 
@@ -98,4 +98,11 @@ test('holds the shield up facing the creeper until it blows up', async () => {
   assert.equal(bot.calls[1], 'raise shield')
   assert.equal(bot.calls.at(-1), 'lower shield')
   assert.equal(bot.calls.filter((c) => c === 'raise shield').length, 1)
+})
+
+test('backs off from archers sooner, unless it has a shield to face them with', () => {
+  const skeleton = { name: 'skeleton' }
+  assert.equal(retreatAt(fakeBot(), skeleton), 10)
+  assert.equal(retreatAt(fakeBot({ offHand: 'shield' }), skeleton), 6)
+  assert.equal(retreatAt(fakeBot(), { name: 'zombie' }), 6)
 })

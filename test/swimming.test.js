@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
-import { keepAfloat, isSubmerged, reachableInWater } from '../src/skills/swimming.js'
+import { keepAfloat, isSubmerged, reachableInWater, waterFlow, upstreamYaw, keysToward, upstreamSource } from '../src/skills/swimming.js'
 
 // A world with water up to (not including) y = 63, like a lake whose surface is at 63.
 const SURFACE = 63
@@ -61,4 +61,53 @@ test('a zombie swimming at the surface can be hit', () => {
 test('a mob on land is never "out of reach under water"', () => {
   const bot = fakeBot({ y: 70, inWater: false })
   assert.equal(reachableInWater(bot, mob(68)), true)
+})
+
+test("doesn't hop about in shallow water (no grip, and a current carries it off)", () => {
+  const bot = fakeBot()
+  // Water one block deep, on stone: feet in water, head out.
+  bot.blockAt = (pos) => pos.y >= 63 ? { name: 'air', boundingBox: 'empty' } : pos.y === 62 ? { name: 'water', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' }
+  keepAfloat(bot)
+  bot.emit('physicsTick')
+  assert.deepEqual(bot.controls, [])
+})
+
+// Water with a level (0 still, 1-7 flowed that far), as the fake world sees it.
+const water = (level) => ({ name: 'water', boundingBox: 'empty', getProperties: () => ({ level }) })
+
+test('works out which way water flows: from higher water toward lower', () => {
+  // A stream running toward +x: still at x = -1, then flowing further and further.
+  const levels = { '-1': 0, 0: 1, 1: 2 }
+  const bot = { blockAt: (pos) => pos.y === 62 && pos.z === 0 && levels[pos.x] !== undefined ? water(levels[pos.x]) : { name: 'stone', boundingBox: 'block' } }
+  const flow = waterFlow(bot, new Vec3(0, 62, 0))
+  assert.ok(flow.x > 0.99 && Math.abs(flow.z) < 0.01, `flows +x: ${flow}`)
+  assert.equal(waterFlow({ blockAt: () => ({ name: 'stone' }) }, new Vec3(0, 62, 0)).x, 0, 'no water, no flow')
+})
+
+test('steers a little upstream to cross a current', () => {
+  // Wants to go +z (yaw pi), current flowing +x: aim toward -x a bit.
+  const yaw = upstreamYaw(Math.PI, new Vec3(1, 0, 0))
+  const heading = { x: -Math.sin(yaw), z: -Math.cos(yaw) }
+  assert.ok(heading.x < -0.3 && heading.z > 0.5, `heading ${heading.x.toFixed(2)}, ${heading.z.toFixed(2)}`)
+  assert.equal(upstreamYaw(1.2, new Vec3(0, 0, 0)), 1.2, 'still water: straight on')
+})
+
+test('holding its place: picks the keys that walk it back, whichever way it faces', () => {
+  // Facing north (-z, yaw 0): back to the east (+x) is to the right, south (+z) is behind.
+  assert.deepEqual(keysToward(0, { x: 1, z: 0 }), ['right'])
+  assert.deepEqual(keysToward(0, { x: 0, z: 1 }), ['back'])
+  // Facing west (-x): east is behind, north is to the right.
+  assert.deepEqual(keysToward(Math.PI / 2, { x: 1, z: -1 }), ['back', 'right'])
+  assert.deepEqual(keysToward(0, { x: 0.05, z: -0.05 }), [], 'close enough: stand still')
+})
+
+test('stuck against a current: finds the water it comes from, upstream and in reach', () => {
+  // Current flowing +x; still water at x = -3 (upstream) and x = 3 (downstream).
+  const sources = { '-3': 0, 3: 0 }
+  const bot = {
+    entity: { position: new Vec3(0.5, 62, 0.5) },
+    blockAt: (pos) => pos.y === 62 && pos.z === 0 && sources[pos.x] !== undefined ? water(0) : { name: 'stone', boundingBox: 'block' }
+  }
+  assert.deepEqual(upstreamSource(bot, new Vec3(1, 0, 0)), new Vec3(-3, 62, 0))
+  assert.equal(upstreamSource(bot, new Vec3(0, 0, 1)), null, 'none up a current flowing the other way')
 })

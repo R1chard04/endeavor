@@ -69,19 +69,25 @@ const DONT_CLEAR = /torch|rail|redstone|button|lever|plate|sign|banner|head|skul
  * (it extends away from the bot).
  */
 export async function placeNearby (bot, itemName, { twoLong = false, log = () => {} } = {}) {
+  let failure
   try {
     return await placeHere(bot, itemName, twoLong)
   } catch (err) {
-    // In a tunnel or a shaft there's no open floor: dig a niche into the wall.
-    if (!twoLong && await carveNiche(bot)) {
-      log(`${err.message}; carved out a spot`)
-      return await placeHere(bot, itemName, twoLong)
-    }
-    // Standing in water or a hole leaves nowhere to put things: find open ground and retry.
-    log(`${err.message}; moving to open ground`)
-    if (!(await moveToOpenGround(bot))) throw err
-    return await placeHere(bot, itemName, twoLong)
+    failure = err
   }
+  // In a tunnel or a shaft there's no open floor: dig a niche into the wall.
+  if (!twoLong && await carveNiche(bot)) {
+    log(`${failure.message}; carved out a spot`)
+    try {
+      return await placeHere(bot, itemName, twoLong)
+    } catch (err) {
+      failure = err // on to the last resort (it used to give up here)
+    }
+  }
+  // Standing in water or a hole leaves nowhere to put things: find open ground and retry.
+  log(`${failure.message}; moving to open ground`)
+  if (!(await moveToOpenGround(bot))) throw failure
+  return await placeHere(bot, itemName, twoLong)
 }
 
 // Dig out one wall block beside our feet, so there's a free spot with solid
@@ -94,6 +100,7 @@ async function carveNiche (bot) {
     const floor = bot.blockAt(pos.offset(0, -1, 0))
     if (wall?.boundingBox !== 'block' || floor?.boundingBox !== 'block') continue
     if (!wall.diggable || wall.hardness === null || wall.hardness > 5) continue
+    if (overlapsBot(bot, pos)) continue // standing off-center, half in it: nothing can be put there
     if (!bot.pathfinder.movements.safeToBreak(wall)) continue
     await bot.tool.equipForBlock(wall)
     await bot.dig(wall)

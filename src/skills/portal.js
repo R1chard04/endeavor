@@ -5,10 +5,12 @@
 import { Vec3 } from 'vec3'
 import { countItem } from './inventory.js'
 import { obtain } from './obtain.js'
+import { collect } from './collect.js'
 import { SCAFFOLDING } from '../movement.js'
 import { waitFor } from '../util.js'
 
 export const OBSIDIAN_NEEDED = 10
+const CORNER_BLOCKS = 2
 // Cells as [across, up] from the bottom-left corner, which sits in the floor.
 // The frame in the order it's built: each block rests on, or against, one already there.
 const FRAME = [[1, 0], [2, 0], [0, 1], [0, 2], [0, 3], [3, 1], [3, 2], [3, 3], [1, 4], [2, 4]]
@@ -87,6 +89,10 @@ export async function makePortal (bot, gather, opts = {}) {
     if (countItem(bot, 'bucket') === 0) await obtain(bot, gather, 'bucket', 1, opts)
     await obtain(bot, gather, 'obsidian', OBSIDIAN_NEEDED, opts)
   }
+  // Corners (any block): walking about, the bot may have used its last
+  // blocks as stepping stones by now.
+  const fillers = bot.inventory.items().filter((i) => SCAFFOLDING.includes(i.name)).reduce((n, i) => n + i.count, 0)
+  if (fillers < CORNER_BLOCKS) await collect(bot, gather, ['dirt', 'cobblestone'], CORNER_BLOCKS - fillers, opts)
   const portal = await buildPortal(bot, opts)
   say(`Built a Nether portal at ${portal}`)
   return portal

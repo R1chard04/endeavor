@@ -3,12 +3,23 @@
 // every time it pauses to work out the next stretch of a path. Then the bot
 // sinks to the bottom and starts to drown. Like a player holding space,
 // keep it at the surface. (Climbing out onto the bank is in movement.js.)
+//
+// But only in water deep enough to need it. In shallow water (floor under
+// us, head out) holding jump just hops us about with no grip, and a current
+// carries us off: it pushed the bot about around lava lakes, and into a lava
+// hole once.
 
-/** Hold jump whenever the bot is in water. */
+import { Vec3 } from 'vec3'
+
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+// How hard a current pushes, next to how hard the bot swims (0.014 / 0.02 in the game's physics).
+const CURRENT_VS_SWIMMING = 0.7
+
+/** Hold jump whenever the bot is in water over its head, or with nothing to stand on. */
 export function keepAfloat (bot) {
   let floating = false
   bot.on('physicsTick', () => {
-    const shouldFloat = Boolean(bot.entity?.isInWater) && !bot.isSleeping
+    const shouldFloat = Boolean(bot.entity?.isInWater) && !bot.isSleeping && deepWater(bot)
     if (shouldFloat) {
       floating = true
       bot.setControlState('jump', true)
@@ -32,4 +43,179 @@ const REACH_BELOW_SURFACE = 2.5
 /** Can the bot get at this mob, or is it out of reach under the water? */
 export function reachableInWater (bot, entity) {
   return !(isSubmerged(bot, entity) && entity.position.y < bot.entity.position.y - REACH_BELOW_SURFACE)
+}
+
+/** Water we'd sink in: over our head, or nothing solid under our feet. */
+export function deepWater (bot) {
+  const feet = bot.entity.position.floored()
+  const water = (dy) => isWaterBlock(bot.blockAt(feet.offset(0, dy, 0)))
+  return water(1) || (water(0) && bot.blockAt(feet.offset(0, -1, 0))?.boundingBox !== 'block')
+}
+
+const isWaterBlock = (b) => b?.name === 'water' || b?.name === 'bubble_column' || b?.getProperties?.().waterlogged === true
+
+// How high the water stands in a block: full for still water and water
+// falling from above, less for each step it has flowed.
+function waterHeight (block) {
+  const level = Number(block.getProperties?.().level ?? 0)
+  if (level === 0) return 8 / 9
+  if (level >= 8) return 1
+  return (8 - level) / 9
+}
+
+/**
+ * Which way the water at `pos` flows, as a horizontal vector of length 1
+ * (or 0, still). Like the game works it out: from higher water toward lower
+ * water, or open space.
+ */
+export function waterFlow (bot, pos) {
+  const here = bot.blockAt(pos)
+  if (here?.name !== 'water') return new Vec3(0, 0, 0)
+  const height = waterHeight(here)
+  let x = 0
+  let z = 0
+  for (const [dx, dz] of SIDES) {
+    const side = bot.blockAt(pos.offset(dx, 0, dz))
+    if (!side) continue
+    let sideHeight
+    if (side.name === 'water') sideHeight = waterHeight(side)
+    else if (side.boundingBox === 'empty') sideHeight = 0 // it runs off into open space
+    else continue
+    x += dx * (height - sideHeight)
+    z += dz * (height - sideHeight)
+  }
+  const length = Math.hypot(x, z)
+  return length < 0.01 ? new Vec3(0, 0, 0) : new Vec3(x / length, 0, z / length)
+}
+
+/**
+ * Aim a little upstream when walking or swimming through a current, so it
+ * carries us onto our route instead of off it. The pathfinder looks straight
+ * at the next step of its route, every tick; a current pushes about 70% as
+ * hard as the bot swims, so it drifted sideways, overshot, and turned back.
+ * Only the pathfinder's own looks are adjusted (ours use force).
+ */
+export function steerAgainstCurrents (bot) {
+  const look = bot.look.bind(bot)
+  bot.look = (yaw, pitch, force) => {
+    if (!force && bot.entity?.isInWater && bot.pathfinder?.isMoving()) yaw = upstreamYaw(yaw, waterFlow(bot, bot.entity.position.floored()))
+    return look(yaw, pitch, force)
+  }
+}
+
+/** The heading to steer so that, with the current added, we go the way of `yaw`. */
+export function upstreamYaw (yaw, flow) {
+  if (flow.x === 0 && flow.z === 0) return yaw
+  // Mineflayer's yaw: facing (-sin yaw, -cos yaw).
+  const x = -Math.sin(yaw) - flow.x * CURRENT_VS_SWIMMING
+  const z = -Math.cos(yaw) - flow.z * CURRENT_VS_SWIMMING
+  return Math.atan2(-x, -z)
+}
+
+const MOVES = ['forward', 'back', 'left', 'right']
+const DEAD_ZONE = 0.15 // blocks
+
+/**
+ * Standing still in a current (digging, crafting, between steps), keep our
+ * place: it used to carry the bot six blocks downstream in a few seconds.
+ * Remember where we stood and walk back there, leaning into the current.
+ * Only while nothing else is moving us: the pathfinder, or anything holding
+ * a movement key. The keys go by where we look, so we can keep looking at
+ * whatever we're working on.
+ */
+export function holdAgainstCurrents (bot) {
+  let anchor = null
+  let pressed = []
+  const press = (keys) => {
+    for (const key of pressed) if (!keys.includes(key)) bot.setControlState(key, false)
+    for (const key of keys) if (!pressed.includes(key)) bot.setControlState(key, true)
+    pressed = keys
+  }
+  bot.on('physicsTick', () => {
+    const entity = bot.entity
+    const someoneElse = bot.pathfinder?.isMoving() || MOVES.some((key) => bot.controlState?.[key] && !pressed.includes(key))
+    const flow = entity?.isInWater && !someoneElse ? waterFlow(bot, entity.position.floored()) : null
+    if (!flow || (flow.x === 0 && flow.z === 0)) {
+      if (pressed.length) press([])
+      anchor = null
+      return
+    }
+    anchor ??= entity.position.clone()
+    const want = { x: anchor.x - entity.position.x - flow.x * 0.5, z: anchor.z - entity.position.z - flow.z * 0.5 }
+    press(keysToward(entity.yaw, want))
+  })
+}
+
+/** Which movement keys take us along `want` (x, z), facing `yaw`. */
+export function keysToward (yaw, want) {
+  const ahead = want.x * -Math.sin(yaw) + want.z * -Math.cos(yaw)
+  const right = want.x * Math.cos(yaw) + want.z * -Math.sin(yaw)
+  const keys = []
+  if (ahead > DEAD_ZONE) keys.push('forward')
+  else if (ahead < -DEAD_ZONE) keys.push('back')
+  if (right > DEAD_ZONE) keys.push('right')
+  else if (right < -DEAD_ZONE) keys.push('left')
+  return keys
+}
+
+const REACH = 4.5
+const BUILDING_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'tuff', 'stone', 'netherrack']
+
+/**
+ * Stuck in a current (the pathfinder gave up on a step, in flowing water):
+ * stop the water, as a player would. Scoop up its source with an empty
+ * bucket, or put a block on it, if it's within reach upstream. (Pushed back
+ * by water flowing against it, the bot stood there until someone blocked
+ * the water off for it.)
+ */
+export function stopCurrentsWhenStuck (bot, { log = () => {} } = {}) {
+  let busy = false
+  bot.on('path_reset', async (reason) => {
+    if (reason !== 'stuck' || busy || !bot.entity?.isInWater) return
+    const feet = bot.entity.position.floored()
+    const flow = waterFlow(bot, feet)
+    if (flow.x === 0 && flow.z === 0) return
+    const source = upstreamSource(bot, flow)
+    if (!source) return
+    busy = true
+    try {
+      const bucket = bot.inventory.items().find((i) => i.name === 'bucket')
+      const block = bot.inventory.items().find((i) => BUILDING_BLOCKS.includes(i.name))
+      if (bucket) {
+        await bot.equip(bucket, 'hand')
+        await bot.lookAt(source.offset(0.5, 0.5, 0.5), true)
+        bot.activateItem()
+        log(`Stuck against a current: scooped up its water at ${source}`)
+      } else if (block) {
+        const against = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+          .map(([dx, dy, dz]) => bot.blockAt(source.offset(dx, dy, dz))).find((b) => b?.boundingBox === 'block')
+        if (!against) return
+        await bot.equip(block, 'hand')
+        await bot.placeBlock(against, source.minus(against.position)).catch(() => {})
+        log(`Stuck against a current: blocked its water off at ${source}`)
+      }
+    } catch {} finally {
+      busy = false
+    }
+  })
+}
+
+/** Still water within reach, up the current from us: where the water pushing us comes from. */
+export function upstreamSource (bot, flow) {
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  const feet = bot.entity.position.floored()
+  let best = null
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      if (dx * flow.x + dz * flow.z >= 0) continue // not upstream
+      for (let dy = -1; dy <= 2; dy++) {
+        const pos = feet.offset(dx, dy, dz)
+        const block = bot.blockAt(pos)
+        if (block?.name !== 'water' || Number(block.getProperties?.().level ?? 0) !== 0) continue
+        const distance = pos.offset(0.5, 0.5, 0.5).distanceTo(eye)
+        if (distance <= REACH && (!best || distance < best.distance)) best = { pos, distance }
+      }
+    }
+  }
+  return best?.pos ?? null
 }

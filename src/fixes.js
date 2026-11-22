@@ -1,4 +1,4 @@
-// Fixes to Minecraft's block data (minecraft-data) before the bot uses it.
+// Fixes for problems in the libraries the bot is built on.
 
 /**
  * Blocks that need a good enough pickaxe (every ore but coal, obsidian,
@@ -19,5 +19,22 @@ export function fixRegistry (registry) {
     const key = `pickaxe for ${block.name}`
     registry.materials[key] = Object.fromEntries(speeds)
     block.material = key
+  }
+}
+
+/**
+ * mineflayer-tool, asked for a tool that can harvest a block when the bot
+ * has none, goes to fetch one from a chest. With no chests to fetch from it
+ * finds nothing, then asks itself again, for ever, without ever waiting on
+ * anything: the bot stops answering the server (which drops it) and the
+ * retries fill memory until Node crashes. The collectblock plugin always asks
+ * for chest fetching. Seen live after the bot's pickaxes wore out. With no
+ * chests, skip the fetching, so it reports "no tool" instead.
+ */
+export function fixToolPlugin (bot) {
+  const equipForBlock = bot.tool.equipForBlock.bind(bot.tool)
+  bot.tool.equipForBlock = (block, options = {}, cb) => {
+    const chests = bot.tool.chestLocations?.length > 0
+    return equipForBlock(block, { ...options, getFromChest: Boolean(options.getFromChest) && chests }, cb)
   }
 }

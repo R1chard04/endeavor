@@ -7,6 +7,7 @@
 import { countItem } from '../skills/inventory.js'
 import { obtain } from '../skills/obtain.js'
 import { foodSupply } from '../skills/eat.js'
+import { getFood as huntAndCook } from '../skills/food.js'
 import { isNight, hasBed, sleepInBed, shelter } from '../skills/night.js'
 import { hasArmor, hasShield } from '../skills/equipment.js'
 import { hasPortal, makePortal } from '../skills/portal.js'
@@ -22,8 +23,6 @@ export function hasTool (bot, kind, minTier) {
   })
 }
 
-// Cooked food for each kind of animal, so the bot hunts whatever is around.
-const MEALS = { cow: 'cooked_beef', mooshroom: 'cooked_beef', pig: 'cooked_porkchop', sheep: 'cooked_mutton', chicken: 'cooked_chicken' }
 const ENOUGH_FOOD = 40 // hunger points, about 5 steaks
 const LOW_FOOD = 12
 const TORCHES = 12 // make this many...
@@ -37,10 +36,8 @@ export function buildGoals (bot, { gather, log, say }) {
   const opts = (signal) => ({ signal, log, say: log })
   const get = (item, count = 1) => (signal) => obtain(bot, gather, item, count, opts(signal))
 
-  const getFood = async (signal) => {
-    const meal = mealForNearbyAnimals(bot)
-    await obtain(bot, gather, meal, countItem(bot, meal) + 4, opts(signal))
-  }
+  // Whatever animal is about, then cook it (see skills/food.js).
+  const getFood = (signal) => huntAndCook(bot, gather, opts(signal))
 
   // Any color of bed will do. Sheep come in random colors, so after each
   // step re-pick the color we have the most wool for.
@@ -102,11 +99,3 @@ function milestone (label, isDone, run) {
   return { name: `make ${label}`, label, milestone: true, isDone, run }
 }
 
-function mealForNearbyAnimals (bot) {
-  const counts = new Map()
-  for (const e of Object.values(bot.entities)) {
-    const meal = MEALS[e.name]
-    if (meal && e.position.distanceTo(bot.entity.position) <= 48) counts.set(meal, (counts.get(meal) ?? 0) + 1)
-  }
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'cooked_beef'
-}
