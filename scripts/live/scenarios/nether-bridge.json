@@ -1,0 +1,15 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A trench 8 blocks across and 18 deep cuts the arena in two; Endeavor comes to Tester on the far side, building a bridge over it, without falling in",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run fill -23 80 5 23 98 12 minecraft:air" },
+    { "console": "gamemode creative Tester" },
+    { "console": "execute in minecraft:the_nether run tp Tester 0.5 99 17.5" },
+    { "wait": 3 },
+    { "chat": "!come" },
+    { "trace": 120, "every": 5, "untilLog": "Done: come|couldn't finish|I died" },
+    { "check": "got across", "near": [0.5, 99, 17.5], "within": 4 },
+    { "check": "never fell", "notInLog": "Hurt by something \\(a fall|I died" },
+    { "check": "on the arena floor (not down in the trench)", "console": "execute as Endeavor at @s if entity @s[y=98,dy=4]", "expect": "Test passed" }
+  ]
+}

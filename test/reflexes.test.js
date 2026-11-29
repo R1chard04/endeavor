@@ -29,7 +29,7 @@ function fakeBot ({ feet = 'air', burning = false, items = [], waterNearby = fal
   bot.activateItem = (offHand) => bot.calls.push(offHand ? 'raise shield' : 'use item')
   bot.deactivateItem = () => bot.calls.push('lower shield')
   bot.blockAt = (pos) => ({ name: pos.y === 64 ? feet : pos.y < 64 ? 'grass_block' : 'air', position: pos })
-  bot.inventory = { items: () => items.map((name) => ({ name, count: 1 })), slots: { 45: offHand && { name: offHand } } }
+  bot.inventory = { items: () => items.map((name) => ({ name, count: 1 })), slots: { 45: offHand && { name: offHand } }, emptySlotCount: () => 30 }
   bot.findBlock = () => (waterNearby ? { position: new Vec3(5, 63, 5) } : null)
   return bot
 }
@@ -105,4 +105,69 @@ test('backs off from archers sooner, unless it has a shield to face them with', 
   assert.equal(retreatAt(fakeBot(), skeleton), 10)
   assert.equal(retreatAt(fakeBot({ offHand: 'shield' }), skeleton), 6)
   assert.equal(retreatAt(fakeBot(), { name: 'zombie' }), 6)
+})
+
+test('badly hurt by blazes or an enderman: walls itself in to heal (with blocks), rather than run', () => {
+  const blaze = { id: 1, name: 'blaze', type: 'hostile', position: new Vec3(5, 65, 0.5), isValid: true, metadata: [] }
+  const bot = fakeBot({ mobs: [blaze], items: Array(10).fill('cobblestone'), offHand: 'shield' })
+  bot.health = 9
+  assert.equal(reflexes(bot).mostUrgent().name, 'take cover from blaze')
+  const noBlocks = fakeBot({ mobs: [blaze], offHand: 'shield' })
+  noBlocks.health = 9
+  assert.equal(reflexes(noBlocks).mostUrgent().name, 'run from blaze', 'no blocks: run after all')
+})
+
+test('leaves an enderman the job is trapping alone (its own fighting would walk into its reach)', async () => {
+  const { handle, release } = await import('../src/skills/mobs.js')
+  const keys = registry.entitiesByName.enderman.metadataKeys
+  const enderman = { id: 7, name: 'enderman', type: 'hostile', position: new Vec3(3, 64, 0.5), isValid: true, metadata: [] }
+  enderman.metadata[keys.indexOf('creepy')] = true // angry
+  const bot = fakeBot({ mobs: [enderman], items: ['iron_sword'] })
+  assert.equal(reflexes(bot).mostUrgent().name, 'fight enderman')
+  handle(bot, enderman)
+  assert.equal(reflexes(bot).mostUrgent(), null)
+  bot.health = 5
+  assert.match(reflexes(bot).mostUrgent().name, /run from enderman|take cover/, "badly hurt, it's still a threat")
+  release(bot, enderman)
+})
+
+test('badly hurt by a blaze shooting from well off (they hang back): takes cover, not a stroll in the open', () => {
+  const blaze = { id: 1, name: 'blaze', type: 'hostile', position: new Vec3(24, 66, 0.5), isValid: true, metadata: [] }
+  const bot = fakeBot({ mobs: [blaze], items: Array(10).fill('cobblestone'), offHand: 'shield' })
+  bot.health = 9
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent(), null, "24 blocks off and not shooting: it isn't after us")
+  r.lastHurtAt = Date.now()
+  r.lastAttacker = blaze
+  assert.equal(r.mostUrgent().name, 'take cover from blaze')
+})
+
+test('after a standoff with a blaze it cannot reach, leaves all quiet ones alone for a while (the job needs a look in)', () => {
+  const blaze = (id, x, y) => ({ id, name: 'blaze', type: 'hostile', position: new Vec3(x, y, 0.5), isValid: true, metadata: [] })
+  const a = blaze(1, 4, 69) // 5 up: out of reach
+  const b = blaze(2, 5, 70)
+  const bot = fakeBot({ mobs: [a, b], items: ['iron_sword'], offHand: 'shield' })
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent().name, 'fight blaze')
+  r.fliersQuietUntil = Date.now() + 30_000 // (what fight() sets after a standoff)
+  assert.equal(r.mostUrgent(), null, 'not the next one up there either')
+  const low = blaze(3, 6, 65)
+  bot.nearestEntity = (match) => [a, b, low].find(match) ?? null
+  assert.equal(r.mostUrgent().name, 'fight blaze', 'one level with us it still goes for')
+  bot.nearestEntity = (match) => [a, b].find(match) ?? null
+  r.lastHurtAt = Date.now()
+  r.lastAttacker = b
+  assert.equal(r.mostUrgent().name, 'fight blaze', 'one shooting at us is fought again')
+})
+
+test('badly hurt by a ghast it has no way to hit back: walls itself in', () => {
+  const ghast = { id: 3, name: 'ghast', type: 'mob', position: new Vec3(0.5, 80, 25), isValid: true, metadata: [] }
+  const bot = fakeBot({ mobs: [ghast], items: Array(10).fill('cobblestone'), offHand: 'shield' })
+  bot.nearestEntity = (match) => [ghast].find(match) ?? null
+  const r = reflexes(bot)
+  r.lastHurtAt = Date.now()
+  r.lastAttacker = ghast
+  assert.notEqual(r.mostUrgent()?.name, 'take cover from ghast', 'not at full health')
+  bot.health = 11
+  assert.equal(r.mostUrgent().name, 'take cover from ghast')
 })

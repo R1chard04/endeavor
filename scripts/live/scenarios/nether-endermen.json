@@ -1,0 +1,28 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Endermen on warped nylium (as in a warped forest), Endeavor with a boat: it traps them in the boat (or fights them behind its shield) and gets 2 ender pearls without dying",
+  "steps": [
+    { "console": "gamerule mobGriefing false" },
+    { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium" },
+    { "console": "give Endeavor minecraft:oak_boat" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 12 99 0" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman -12 99 4" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 0 99 14" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 6 99 -14" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman -14 99 -10" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 16 99 14" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman -16 99 16" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 18 99 -8" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman -6 99 -18" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 10 99 18" },
+    { "wait": 2 },
+    { "chat": "!pearls 2" },
+    { "trace": 600, "every": 10, "untilLog": "Done: get 2 ender pearls|finish \"get 2 ender pearls\"|I died" },
+    { "check": "got 2 ender pearls", "chat": "!inv", "expect": "([2-9]|\\d\\d) Ender Pearl" },
+    { "check": "kept its boat", "chat": "!inv", "expect": "Oak Boat" },
+    { "check": "alive and well", "health": 4 },
+    { "check": "never died", "notInLog": "I died" },
+    { "check": "trapped one in the boat", "inLog": "Got the enderman in the boat" },
+    { "check": "finished the job", "inLog": "Done: get 2 ender pearls" }
+  ]
+}

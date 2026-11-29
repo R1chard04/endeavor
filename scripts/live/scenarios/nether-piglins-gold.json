@@ -1,0 +1,16 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Piglins, and Endeavor carries golden boots: it puts them on, and they leave it alone",
+  "steps": [
+    { "console": "give Endeavor minecraft:golden_boots" },
+    { "wait": 5 },
+    { "check": "wears the golden boots", "chat": "!inv", "expect": "Wearing:.*Golden Boots" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 4.5 99 0.5 {IsBaby:0b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 4.5 99 3.5 {IsBaby:0b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 2.5 99 -3.5 {IsBaby:0b}" },
+    { "trace": 25, "every": 5 },
+    { "check": "left alone", "health": 19 },
+    { "check": "piglins left alone too", "console": "execute in minecraft:the_nether if entity @e[type=piglin,x=0,y=100,z=0,distance=..32]", "expect": "Count: 3" },
+    { "check": "never fought a piglin", "notInLog": "fight piglin" }
+  ]
+}

@@ -6,8 +6,11 @@
 //   100       get out of lava (pour a water bucket if we have one)
 //    97       put out fire: pour a water bucket, or get out of the flames
 //    95       swim up before drowning
+//    94       a ghast's fireball is about to hit: bat it back
+//    93       badly hurt by a ghast: wall ourselves in and heal
 //    92       a creeper is about to blow up: raise a shield at it, or sprint away
-//    90       run away (badly hurt, or a creeper and no weapon)
+//    91       a ghast is about to fire: shield up, facing it
+//    90       run away (badly hurt, or a creeper and no weapon); from blazes, wall ourselves in and heal
 //    85       get away from something hurting us that we can't reach
 //    80       fight back
 //    50       eat
@@ -15,13 +18,16 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import {
-  attack, runFrom, nearestHostile, isHostile, equipWeapon, ARCHERS, REACH,
-  hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER
+  attack, runFrom, nearestHostile, equipWeapon, ARCHERS, REACH, FLIERS, FLIER_RANGE, FLIER_HEIGHT, coverAt,
+  hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER, deflect
 } from '../skills/combat.js'
+import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled } from '../skills/mobs.js'
 import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
-import { douse, hasWaterBucket } from '../skills/buckets.js'
+import { douse, hasWaterBucket, waterWorks } from '../skills/buckets.js'
 import { wearBestGear } from '../skills/equipment.js'
+import { takeCover, canTakeCover } from '../skills/cover.js'
+import { trappedOutOfReach } from '../nether/pearls.js'
 import { needsTidying, tossJunk } from '../skills/inventory.js'
 import { sleep, waitFor } from '../util.js'
 import { SCAFFOLDING } from '../movement.js'
@@ -39,6 +45,10 @@ const LOW_HEALTH_VS_ARCHERS = 10 // 5 hearts
 const LOW_AIR = 10 // of 20: surface with plenty of margin (fights underwater ate the rest)
 const HUNGRY = 14 // eat below this...
 const TOPPED_UP = 18 // ...or below this while hurt, since health only regenerates at 18+
+const LOG_HURT_BELOW = 12
+const FLIER_QUIET_MS = 5000
+const GHAST_RANGE = 64
+const HIDE_FROM = new Set([...FLIERS, 'enderman']) // badly hurt, take cover from these rather than run
 const FIRE_RETRY_MS = 3000 // burning with nothing to put it out: don't keep interrupting the job
 
 export class Reflexes {
@@ -63,7 +73,22 @@ export class Reflexes {
     bot.on('entityHurt', (entity, source) => {
       if (entity !== bot.entity) return
       this.lastHurtAt = Date.now()
-      if (source) this.lastAttacker = source
+      this.lastHurtBy = source ? `${source.name}${source.position ? ` ${source.position.distanceTo(bot.entity.position).toFixed(1)} blocks off` : ''}` : null
+      if (source) {
+        this.lastAttacker = source
+        hurtBy(bot, source) // a neutral mob that hits us is out for us now (zombified piglins: the group)
+      }
+    })
+    // When it's getting serious, say what did it (for working out deaths from
+    // the log). The new health comes just after the hurt event, so log it here.
+    let lastHealth = bot.health
+    bot.on('health', () => {
+      if (bot.health < lastHealth && bot.health <= LOG_HURT_BELOW) {
+        const recent = Date.now() - this.lastHurtAt < 1000
+        const what = recent ? this.lastHurtBy ?? 'something (a fall, fire, lava...)' : 'something (a fall, fire, lava...)'
+        this.log(`Hurt by ${what}: health ${Math.round(bot.health)}`)
+      }
+      lastHealth = bot.health
     })
     // Right after (re)spawning, state like "in lava" can still be stale for a moment.
     this.spawnedAt = Date.now()
@@ -82,7 +107,8 @@ export class Reflexes {
       clearInterval(housekeeping)
     })
     // Lava does 4 damage every half second: don't wait for the next check.
-    bot.on('physicsTick', () => { if (bot.entity && inLava(bot)) this.check() })
+    // Nor for a ghast's fireball: it covers the last few blocks in a tick or two.
+    bot.on('physicsTick', () => { if (bot.entity && (inLava(bot) || incomingFireball(bot))) this.check() })
     // Nor for a creeper that just started hissing: it blows up in 1.5 seconds.
     bot.on('entityUpdate', (entity) => {
       if (bot.entity && isHissing(bot, entity) && entity.position.distanceTo(bot.entity.position) <= CREEPER_DANGER) this.check()
@@ -113,6 +139,26 @@ export class Reflexes {
       return { name: 'swim up for air', priority: 95, run: (s) => this.swimUp(s) }
     }
 
+    // A ghast's fireball about to hit us: bat it back. A ghast about to fire:
+    // face it behind the shield. (Chasing one is no use: they hang far up.)
+    const fireball = incomingFireball(bot)
+    if (fireball) return { name: 'hit back a fireball', priority: 94, run: () => deflect(bot, fireball) }
+    const ghast = chargingGhast(bot)
+    if (ghast && holdingShield(bot)) {
+      const firing = () => Boolean(chargingGhast(bot) || incomingFireball(bot, 12))
+      return { name: 'shield from ghast', priority: 91, run: (s) => shieldFrom(bot, ghast, { signal: s, keepUp: firing, maxMs: 3000 }) }
+    }
+
+    // A ghast we can't get at (no bow) that keeps hitting us, setting the
+    // ground alight around us: once hurt, wall in and heal (cobblestone
+    // takes its blasts, and fire can't get in). Running about in the open, the
+    // bot burned down to 1 health once.
+    const recentlyHurtByGhast = Date.now() - this.lastHurtAt < 10_000 && this.lastAttacker?.name === 'ghast'
+    const ghastNear = recentlyHurtByGhast && bot.nearestEntity((e) => e.name === 'ghast' && e.position.distanceTo(bot.entity.position) <= GHAST_RANGE)
+    if (ghastNear && bot.health <= coverAt(bot) && canTakeCover(bot)) {
+      return { name: 'take cover from ghast', priority: 93, run: (s) => takeCover(bot, { signal: s, log: this.log, from: ghastNear }) }
+    }
+
     // A creeper about to blow up comes before anything else that's hostile.
     // (Fighting one means walking up to it, and it starts hissing when close.)
     const creeper = hissingCreeper(bot)
@@ -122,18 +168,27 @@ export class Reflexes {
     }
 
     const recentlyHurt = Date.now() - this.lastHurtAt < 3000
-    const threat = nearestHostile(bot, recentlyHurt ? ALERT_RANGE : FIGHT_RANGE, (e) => this.outOfReach(e))
+    // (A blaze that's shooting at us may be well off: they hang back where they can see us.)
+    const range = !recentlyHurt ? FIGHT_RANGE : FLIERS.has(this.lastAttacker?.name) ? FLIER_RANGE : ALERT_RANGE
+    const threat = nearestHostile(bot, range, (e) => this.outOfReach(e))
     if (threat) {
       const unarmed = !hasWeapon(bot)
       if (bot.health <= retreatAt(bot, threat) || (threat.name === 'creeper' && unarmed)) {
+        // Blazes shoot at our back as we run, and endermen outrun us: wall
+        // ourselves in and heal instead.
+        if (HIDE_FROM.has(threat.name) && canTakeCover(bot)) {
+          return { name: `take cover from ${threat.name}`, priority: 90, run: (s) => takeCover(bot, { signal: s, log: this.log, from: threat }) }
+        }
         return { name: `run from ${threat.name}`, priority: 90, run: (s) => this.flee(threat, s) }
       }
-      return { name: `fight ${threat.name}`, priority: 80, run: (s) => this.fight(s) }
+      // (Not one the job is dealing with itself: an enderman in a boat trap.)
+      const fightable = nearestHostile(bot, range, (e) => this.outOfReach(e) || isHandled(bot, e) || trappedOutOfReach(bot, e))
+      if (fightable) return { name: `fight ${fightable.name}`, priority: 80, run: (s) => this.fight(s) }
     }
     // Being hurt by something we can't get at (a drowned throwing tridents
     // from the deep, a skeleton across a river): don't stand there, leave.
     const attacker = this.lastAttacker
-    if (recentlyHurt && attacker?.isValid && isHostile(attacker) && this.outOfReach(attacker)) {
+    if (recentlyHurt && attacker?.isValid && isThreat(bot, attacker) && this.outOfReach(attacker) && !isHandled(bot, attacker)) {
       return { name: `get away from ${attacker.name}`, priority: 85, run: (s) => this.flee(attacker, s) }
     }
 
@@ -171,12 +226,20 @@ export class Reflexes {
     const bot = this.bot
     await equipWeapon(bot)
     let mob
-    while ((mob = nearestHostile(bot, ALERT_RANGE, (e) => this.outOfReach(e)))) {
+    const range = (e) => (FLIERS.has(e.name) ? FLIER_RANGE : ALERT_RANGE)
+    while ((mob = nearestHostile(bot, FLIER_RANGE, (e) => this.outOfReach(e) || isHandled(bot, e) || trappedOutOfReach(bot, e) || e.position.distanceTo(bot.entity.position) > range(e)))) {
       signal.throwIfAborted()
       if (bot.health <= retreatAt(bot, mob)) return // the flee reflex takes over
       if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) return // breathe first
       const gone = await attack(bot, mob, { signal, giveUpAfterMs: 20_000 })
-      if (!gone && mob.isValid) {
+      // A flier we can't get at is only worth facing while it's shooting at
+      // us. (Under a fortress floor, with the blazes up above it and neither
+      // able to see the other, the bot once faced them for 8 minutes.)
+      const stalemate = FLIERS.has(mob.name) && Date.now() - this.lastHurtAt > FLIER_QUIET_MS
+      // And with a crowd of them (a fortress's spawners keep making more),
+      // leave them all be for a while, or the job never gets a look in.
+      if (stalemate && !gone) this.fliersQuietUntil = Date.now() + IGNORE_UNREACHABLE_MS
+      if (!gone && mob.isValid && (!FLIERS.has(mob.name) || stalemate)) {
         // Can't get at it (deep under water, across a gap). Chasing it again
         // half a second later would loop forever, so leave it be for a while.
         this.unreachable.set(mob.id, Date.now() + IGNORE_UNREACHABLE_MS)
@@ -186,7 +249,12 @@ export class Reflexes {
   }
 
   // A mob we recently failed to reach, unless it has come close enough to hit.
+  // (Fliers, after a standoff: any that isn't shooting at us.)
   outOfReach (mob) {
+    // (Only ones well above us: those level with us we can go up to. Ignoring
+    // all of them in an open arena, a dozen piled up and then all fired.)
+    if (FLIERS.has(mob.name) && Date.now() < (this.fliersQuietUntil ?? 0) && Date.now() - this.lastHurtAt > FLIER_QUIET_MS &&
+      mob.position.y - this.bot.entity.position.y > FLIER_HEIGHT) return true
     const until = this.unreachable.get(mob.id)
     if (!until) return false
     if (until < Date.now()) {
@@ -220,7 +288,7 @@ export class Reflexes {
     }
     // Standing in still lava (a pool), with a water bucket: pour it at our
     // feet. The lava around turns to stone, and the fire goes out.
-    if (hasWaterBucket(bot) && lavaSourceAt(bot, bot.entity.position.floored())) {
+    if (hasWaterBucket(bot) && waterWorks(bot) && lavaSourceAt(bot, bot.entity.position.floored())) {
       this.log(`In lava with ${Math.round(bot.health)} health: pouring water`)
       await douse(bot, { signal, done: () => !inLava(bot) })
       if (!inLava(bot)) {
@@ -267,7 +335,7 @@ export class Reflexes {
     const bot = this.bot
     if (bot.entity.isInWater || inLava(bot)) return false
     if (inFire(bot)) return true
-    if (!isOnFire(bot) || Date.now() - this.fireTriedAt < FIRE_RETRY_MS) return false
+    if (!isOnFire(bot) || Date.now() - this.fireTriedAt < FIRE_RETRY_MS || !waterWorks(bot)) return false
     return hasWaterBucket(bot) || Boolean(nearbyWater(bot))
   }
 
@@ -306,7 +374,7 @@ export class Reflexes {
   async putOutFire (signal) {
     const bot = this.bot
     this.fireTriedAt = Date.now()
-    if (hasWaterBucket(bot)) {
+    if (hasWaterBucket(bot) && waterWorks(bot)) {
       this.log('On fire: pouring water')
       await douse(bot, { signal })
       return
@@ -344,6 +412,7 @@ export class Reflexes {
 // Unless we have a shield: running turns our back to them, the one side it
 // can't cover; facing them behind it is safer.
 export function retreatAt (bot, mob) {
+  if (HIDE_FROM.has(mob.name)) return coverAt(bot) // blazes come in numbers, endermen hit hard: in time to wall in
   return ARCHERS.has(mob.name) && !holdingShield(bot) ? LOW_HEALTH_VS_ARCHERS : LOW_HEALTH
 }
 

@@ -8,6 +8,12 @@ const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
 const CARDINALS = [{ x: -1, z: 0 }, { x: 1, z: 0 }, { x: 0, z: -1 }, { x: 0, z: 1 }]
 const PLACE_COST = 3 // a step costs 1; swimming one, 2
 const CURRENT_COST = 3 // extra, for a step through flowing water
+// (The pathfinder's maxDropDown counts down to the block it lands on, so a
+// fall of n blocks is n + 1 to it: its default of 4 is a fall of 3.)
+const MAX_DROP = 7 // a fall of 6 blocks, which costs 3 health
+const SAFE_DROP = 3 // falls of up to 3 don't hurt
+const HURTING_DROP_COST = 8 // extra per block of drop past that
+const LOW_HEALTH_FOR_DROPS = 10
 
 /**
  * Work out the whole route to `goal` without moving. (The pathfinder's own
@@ -55,6 +61,15 @@ export const SCAFFOLDING = [
 export function createMovements (bot) {
   const movements = new Movements(bot)
   movements.allowParkour = false // fewer falls into ravines
+  // No sprinting either. With it the pathfinder sprint-jumps wherever its
+  // physics guess says it'll land: in play it hopped about like it was trying
+  // parkour, and now and then landed short, or overshot an edge, and fell.
+  movements.allowSprinting = false
+  // Drops: a fall of up to 6 blocks (3 health) when there's no other way
+  // down (going down over a gap, it can only bridge level and drop: with the
+  // default, a fall of 3, it couldn't get to an island 5 below at all). Each block past 3 costs extra
+  // (see getNeighbors), and with little health left, 3 at most (adjustDrops).
+  movements.maxDropDown = MAX_DROP
   // Building blocks run out, so building costs more than swimming or walking
   // the long way: by default bridging across a lake cost the same as swimming
   // it. Now it swims as far as it can and only builds the rest.
@@ -68,6 +83,9 @@ export function createMovements (bot) {
   // ore in a flooded cave (common underground since 1.18). A bit of loose
   // water is harmless, so only lava counts here.
   movements.dontCreateFlow = false
+  // Soul fire burns like fire; a magma block burns whoever stands on it.
+  if (bot.registry.blocksByName.soul_fire) movements.blocksToAvoid.add(bot.registry.blocksByName.soul_fire.id)
+  const magma = bot.registry.blocksByName.magma_block?.id
   const lava = bot.registry.blocksByName.lava.id
   const safeToBreak = movements.safeToBreak.bind(movements)
   movements.safeToBreak = (block) => {
@@ -92,9 +110,11 @@ export function createMovements (bot) {
   // forever), so don't plan any digging from deep water.
   const getNeighbors = movements.getNeighbors.bind(movements)
   movements.getNeighbors = (node) => {
-    const moves = neighborsOf(node)
+    const moves = neighborsOf(node).filter((move) => movements.getBlock(move, 0, -1, 0).type !== magma)
     // Flowing water pushes the bot off its route: go around it if that's not far.
     for (const move of moves) if (flowingWater(movements.getBlock(move, 0, 0, 0))) move.cost += CURRENT_COST
+    // A drop that hurts (more than 3) only if there's no better way.
+    for (const move of moves) if (node.y - move.y > SAFE_DROP) move.cost += (node.y - move.y - SAFE_DROP) * HURTING_DROP_COST
     return moves
   }
   const neighborsOf = (node) => {
@@ -188,4 +208,67 @@ export function waterMoves (movements, node, existing = []) {
     moves.push(new Move(x, node.y + 1, z, node.remainingBlocks - 1, 1 + swimCost + movements.placeCost, [], [step]))
   }
   return moves
+}
+
+/**
+ * Sneak while walking level beside a dangerous drop (4 blocks or more, or
+ * lava): sneaking, you can't step off an edge. The pathfinder only sneaks
+ * while it puts a block down, then walks on normally, and the bot fell off
+ * its own bridges now and then. Steps down it plans are left alone (sneaking
+ * would stop those too), and so is everything when it isn't on a route.
+ */
+export function guardEdges (bot) {
+  let path = []
+  let ours = false
+  bot.on('path_update', (results) => { path = results.path ?? [] })
+  for (const event of ['path_reset', 'path_stop', 'goal_reached']) bot.on(event, () => { path = [] })
+  bot.on('physicsTick', () => {
+    if (!bot.entity) return
+    const want = bot.pathfinder.isMoving() && bot.entity.onGround && !bot.entity.isInWater && nextStepLevel(bot, path) && dropBeside(bot)
+    if (want && !bot.getControlState('sneak')) {
+      bot.setControlState('sneak', true)
+      ours = true
+    } else if (!want && ours) {
+      bot.setControlState('sneak', false)
+      ours = false
+    }
+  })
+}
+
+// The route's next step is level with us (not a step down, which sneaking would stop).
+export function nextStepLevel (bot, path) {
+  const p = bot.entity.position
+  const here = path.findIndex((n) => Math.abs(n.x + 0.5 - p.x) < 0.8 && Math.abs(n.z + 0.5 - p.z) < 0.8 && Math.abs(n.y - p.y) < 1)
+  if (here < 0) return false
+  const next = path[here + 1] ?? path[here]
+  return Math.floor(next.y) === Math.floor(p.y + 0.01)
+}
+
+const DANGEROUS_DROP = 4
+
+// A drop of DANGEROUS_DROP or more, or lava, right beside us.
+export function dropBeside (bot) {
+  const feet = bot.entity.position.floored()
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (dx === 0 && dz === 0) continue
+      const side = feet.offset(dx, 0, dz)
+      if (bot.blockAt(side)?.boundingBox !== 'empty' || bot.blockAt(side.offset(0, 1, 0))?.boundingBox !== 'empty') continue
+      for (let down = 1; down <= DANGEROUS_DROP; down++) {
+        const below = bot.blockAt(side.offset(0, -down, 0))
+        if (!below) break
+        if (below.name === 'lava') return true
+        if (below.boundingBox === 'block' || below.name === 'water') break
+        if (down === DANGEROUS_DROP) return true
+      }
+    }
+  }
+  return false
+}
+
+/** With little health left, no drops that hurt: a 6-block fall could be the end. */
+export function adjustDrops (bot) {
+  const set = () => { if (bot.pathfinder?.movements) bot.pathfinder.movements.maxDropDown = bot.health >= LOW_HEALTH_FOR_DROPS ? MAX_DROP : SAFE_DROP + 1 }
+  bot.on('health', set)
+  set()
 }

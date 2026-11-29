@@ -53,3 +53,9 @@ test('throws junk behind it, back the way it came', async () => {
   assert.equal(await tossJunk(bot, { behind: true }), 3)
   assert.equal(looks[0], Math.PI)
 })
+
+test('keeps netherrack to build with (up to a stack): in the Nether it is the blocks there are', async () => {
+  const { junkToToss } = await import('../src/skills/inventory.js')
+  assert.deepEqual(junkToToss([{ name: 'netherrack', count: 40 }]), [])
+  assert.deepEqual(junkToToss([{ name: 'netherrack', count: 64 }, { name: 'netherrack', count: 20 }]), [{ name: 'netherrack', count: 20 }])
+})

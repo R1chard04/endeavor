@@ -6,7 +6,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
-import { attack } from '../src/skills/combat.js'
+import minecraftData from 'minecraft-data'
+import { attack, reachTo } from '../src/skills/combat.js'
+import { boxIn, canTakeCover, COVER_BLOCKS } from '../src/skills/cover.js'
+import { MC_VERSION } from '../src/config.js'
+
+const registry = minecraftData(MC_VERSION)
 
 // Fast timings so the tests run in well under a second.
 const FAST = { noRouteMs: 60, swingEveryMs: 10 }
@@ -121,4 +126,285 @@ test('no shield, nothing to raise', async () => {
   const bot = fakeBot({ pathStatus: 'success', onHit: (m) => { m.isValid = false } })
   await attack(bot, mobAt(2, 'zombie'), FAST)
   assert.deepEqual(bot.calls, ['hit'])
+})
+
+// Blazes: they hang back and shoot, so go to them behind the shield.
+function blazeBot ({ blazes, health = 20 }) {
+  const bot = fakeBot({ shield: true })
+  bot.registry = registry
+  bot.health = health
+  bot.entities = Object.fromEntries(blazes.map((b, i) => [i, b]))
+  bot.goals = []
+  let walking = null
+  bot.pathfinder.setGoal = (goal) => {
+    clearInterval(walking)
+    bot.goals.push(goal?.entity?.id ?? null)
+    if (!goal) return
+    // The fake pathfinder walks straight at the mob, half a block per step, until it's right under it.
+    walking = setInterval(() => {
+      const p = bot.entity.position
+      const to = goal.entity.position
+      const dx = to.x - p.x
+      const dz = to.z - p.z
+      const d = Math.hypot(dx, dz)
+      if (d > 1) bot.entity.position = p.offset(dx / d * 0.5, 0, dz / d * 0.5)
+    }, 5)
+  }
+  bot.stopWalking = () => clearInterval(walking)
+  return bot
+}
+const blazeAt = (id, x, y = 65, z = 0) => ({ id, name: 'blaze', position: new Vec3(x, y, z), width: 0.6, height: 1.8, isValid: true, metadata: [] })
+const FLAGS = registry.entitiesByName.blaze.metadataKeys.indexOf('flags')
+
+test('goes up to a blaze hanging back out of reach, shield up, and hits it there', async () => {
+  const blaze = blazeAt(1, 7)
+  const bot = blazeBot({ blazes: [blaze] })
+  let hits = 0
+  bot.attack = (mob) => { bot.calls.push('hit'); if (++hits >= 4) { mob.isValid = false; delete bot.entities[0] } }
+  try {
+    const killed = await attack(bot, blaze, { ...FAST, giveUpAfterMs: 3000 })
+    assert.equal(killed, true)
+    assert.ok(bot.goals.includes(1), 'set off toward it')
+    assert.ok(bot.entity.position.x > 3.5, 'and got within reach')
+    assert.equal(bot.calls[0], 'raise', 'shield up on the way')
+    assert.ok(bot.calls.indexOf('hit') > 0 && bot.calls[bot.calls.indexOf('hit') - 1] === 'lower', 'lowered to swing')
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test("faces a blaze that's too high to reach behind the shield, without going after it", async () => {
+  const blaze = blazeAt(1, 4, 70) // 6 up
+  const bot = blazeBot({ blazes: [blaze] })
+  setTimeout(() => { blaze.isValid = false; delete bot.entities[0] }, 150) // it flies off
+  try {
+    await attack(bot, blaze, { ...FAST, giveUpAfterMs: 3000 })
+    assert.ok(!bot.goals.includes(1), 'no use walking under it')
+    assert.ok(bot.calls.includes('raise') && !bot.calls.includes('hit'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('goes for a blaze it can get at before a nearer one it cannot', async () => {
+  const high = blazeAt(1, 3, 70)
+  const low = blazeAt(2, 6)
+  const bot = blazeBot({ blazes: [high, low] })
+  bot.attack = (mob) => { bot.calls.push(`hit ${mob.id}`); mob.isValid = false; delete bot.entities[mob.id === 1 ? 0 : 1] }
+  setTimeout(() => { high.isValid = false; delete bot.entities[0] }, 300)
+  try {
+    await attack(bot, high, { ...FAST, giveUpAfterMs: 3000 })
+    assert.equal(bot.goals.find(Boolean), 2)
+    assert.ok(bot.calls.includes('hit 2'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('stops to let the reflexes back off once badly hurt', async () => {
+  const blaze = blazeAt(1, 2)
+  const bot = blazeBot({ blazes: [blaze], health: 9 })
+  try {
+    assert.equal(await attack(bot, blaze, { ...FAST, giveUpAfterMs: 3000 }), false)
+    assert.ok(!bot.calls.includes('hit'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test("reach is measured from the eyes to the nearest bit of the mob, as a player's is", () => {
+  const bot = { entity: { position: new Vec3(0, 64, 0) } }
+  assert.ok(Math.abs(reachTo(bot, blazeAt(1, 3.3, 64)) - 3) < 1e-9, 'level with it: to its near side')
+  assert.ok(Math.abs(reachTo(bot, blazeAt(1, 0, 69)) - (69 - 65.62)) < 1e-9, 'right under it: up to its feet')
+})
+
+test('turns the shield to another blaze that is about to fire, and back once it has', async () => {
+  const target = blazeAt(1, 6)
+  const shooter = blazeAt(2, 0, 65, -6)
+  shooter.metadata[FLAGS] = 1 // glowing already: could fire any moment
+  const bot = blazeBot({ blazes: [target, shooter] })
+  const looks = []
+  bot.lookAt = async (pos) => { looks.push(pos.z < -1 ? 'shooter' : 'other') }
+  setTimeout(() => { shooter.metadata[FLAGS] = 0 }, 120) // fired; done for a while
+  bot.attack = (mob) => { bot.calls.push(`hit ${mob.id}`); mob.isValid = false; delete bot.entities[mob.id - 1] }
+  setTimeout(() => { shooter.isValid = false; delete bot.entities[1] }, 600)
+  try {
+    await attack(bot, target, { ...FAST, giveUpAfterMs: 3000 })
+    assert.equal(looks[0], 'shooter', 'faced the one about to fire first')
+    assert.ok(bot.calls.includes('hit 1'), 'then went on to the one it was after')
+    assert.ok(!bot.calls.slice(0, bot.calls.indexOf('hit 1')).includes('lower') || looks.includes('other'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('turns to a fireball coming at it, shield up', async () => {
+  const target = blazeAt(1, 8, 70) // out of reach: it'd just wait
+  const bot = blazeBot({ blazes: [target] })
+  const fireball = { id: 9, name: 'small_fireball', position: new Vec3(-4.5, 65, 0) }
+  bot.entities[9] = fireball
+  const fly = setInterval(() => { fireball.position = fireball.position.offset(0.05, 0, 0) }, 5)
+  const looks = []
+  bot.lookAt = async (pos) => { looks.push(pos.x < 0 ? 'fireball' : 'blaze') }
+  setTimeout(() => { target.isValid = false; delete bot.entities[0] }, 100)
+  try {
+    await attack(bot, target, { ...FAST, giveUpAfterMs: 3000 })
+    assert.equal(looks[0], 'fireball')
+    assert.equal(bot.calls[0], 'raise')
+  } finally {
+    clearInterval(fly)
+    bot.stopWalking()
+  }
+})
+
+test('walls itself in: four sides two high, then a roof hung off a third block', async () => {
+  const world = new Map()
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  const bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    inventory: { items: () => [{ name: 'cobblestone', count: 32 }] },
+    heldItem: { name: 'cobblestone' },
+    blockAt: (p) => ({ boundingBox: p.y < 64 || world.has(key(p)) ? 'block' : 'empty', position: p }),
+    placeBlock: async (ref, face) => { world.set(key(ref.position.plus(face)), true) },
+    equip: async () => {},
+    setControlState () {},
+    lookAt: async () => {}
+  }
+  assert.ok(canTakeCover(bot))
+  const { placed } = await boxIn(bot, { from: { position: new Vec3(8, 65, 0) } })
+  assert.equal(placed.length, COVER_BLOCKS)
+  assert.deepEqual(placed[0], new Vec3(1, 64, 0), 'the side toward the blaze first')
+  for (const side of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, 1]) assert.ok(world.has(`${side[0]},${64 + dy},${side[1]}`))
+  }
+  assert.ok(world.has('0,66,0'), 'roofed over')
+})
+
+test("gives up on a blaze it can't get at that isn't shooting (a standoff), after a while", async () => {
+  const blaze = blazeAt(1, 4, 72) // 8 up: out of reach, and it isn't firing
+  const bot = blazeBot({ blazes: [blaze] })
+  const started = Date.now()
+  try {
+    assert.equal(await attack(bot, blaze, { ...FAST, giveUpAfterMs: 60_000 }), false)
+    const took = Date.now() - started
+    assert.ok(took >= 7000 && took < 12_000, `ended after ${took}ms, not at the 60s limit`)
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('walled in, it hits a mob that got into a gap in the wall, then fills the gap', async () => {
+  const { takeCover } = await import('../src/skills/cover.js')
+  const world = new Map()
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  const blaze = { id: 5, name: 'blaze', type: 'hostile', position: new Vec3(1.5, 64, 0.5), width: 0.6, height: 1.8, isValid: true, metadata: [] }
+  let hits = 0
+  const placedAt = []
+  const bot = {
+    registry,
+    health: 10,
+    food: 20,
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    inventory: { items: () => [{ name: 'cobblestone', count: 32 }, { name: 'iron_sword', count: 1 }], slots: {} },
+    heldItem: { name: 'cobblestone' },
+    getEquipmentDestSlot: () => 45,
+    blockAt: (p) => ({ boundingBox: p.y < 64 || world.has(key(p)) ? 'block' : 'empty', position: p }),
+    // The block can't go where the blaze is.
+    placeBlock: async (ref, face) => {
+      const p = ref.position.plus(face)
+      if (blaze.isValid && p.x === 1 && p.z === 0 && p.y <= 65) throw new Error('entity in the way')
+      world.set(key(p), true)
+      placedAt.push(key(p))
+    },
+    setControlState () {},
+    equip: async (item) => { bot.heldItem = item },
+    nearestEntity: (match) => [blaze].find(match) ?? null,
+    lookAt: async () => {},
+    attack: (e) => { if (++hits >= 4) { e.isValid = false; setTimeout(() => { bot.health = 20 }, 300) } },
+    dig: async (block) => world.delete(key(block.position))
+  }
+  await takeCover(bot, { from: blaze, maxMs: 5000 })
+  assert.equal(hits, 4, 'killed it from inside')
+  assert.ok(placedAt.includes('1,64,0') && placedAt.includes('1,65,0'), 'then filled the gap it left')
+  assert.ok(placedAt.indexOf('1,64,0') > placedAt.indexOf('0,66,0'), '(after the rest of the box)')
+})
+
+test('walls itself in at the edge of a bridge too: a block under the open side first', async () => {
+  const world = new Map()
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  // A bridge one block wide along z: floor only at x = 0.
+  const floor = (p) => p.y === 63 && p.x === 0
+  const bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    inventory: { items: () => [{ name: 'cobblestone', count: 32 }] },
+    heldItem: { name: 'cobblestone' },
+    blockAt: (p) => ({ boundingBox: floor(p) || world.has(key(p)) ? 'block' : 'empty', position: p }),
+    placeBlock: async (ref, face) => { world.set(key(ref.position.plus(face)), true) },
+    equip: async () => {},
+    setControlState () {},
+    lookAt: async () => {}
+  }
+  await boxIn(bot, {})
+  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const y of [64, 65]) assert.ok(world.has(`${x},${y},${z}`), `wall at ${x},${y},${z}`)
+  }
+  assert.ok(world.has('1,63,0') && world.has('-1,63,0'), 'with blocks under the sides over the drop')
+  assert.ok(world.has('0,66,0'), 'and a roof')
+})
+
+test('breaking out of cover, it takes the blocks back when nothing is about', async () => {
+  const { breakOut } = await import('../src/skills/cover.js')
+  const world = new Map()
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  const bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    inventory: { items: () => [{ name: 'cobblestone', count: 32 }] },
+    heldItem: { name: 'cobblestone' },
+    blockAt: (p) => ({ boundingBox: p.y < 64 || world.has(key(p)) ? 'block' : 'empty', position: p }),
+    placeBlock: async (ref, face) => { world.set(key(ref.position.plus(face)), true) },
+    equip: async () => {},
+    setControlState () {},
+    lookAt: async () => {},
+    nearestEntity: () => null,
+    dig: async (block) => { world.delete(key(block.position)) }
+  }
+  const box = await boxIn(bot, {})
+  assert.equal(world.size, COVER_BLOCKS)
+  await breakOut(bot, box, {})
+  assert.equal(world.size, 0, 'all taken back')
+})
+
+test("blazes firing from all sides don't keep it behind its shield for ever: it hits the one in reach, and presses on", async () => {
+  // The one it's after is in reach; three more all round are always glowing, about to fire.
+  const target = blazeAt(1, 2.5, 64)
+  const others = [blazeAt(2, -6), blazeAt(3, 0, 65, 6), blazeAt(4, 0, 65, -6)]
+  for (const b of others) b.metadata[FLAGS] = 1
+  const bot = blazeBot({ blazes: [target, ...others] })
+  bot.attack = (mob) => { bot.calls.push(`hit ${mob.id}`); if (bot.calls.filter((c) => c === 'hit 1').length >= 4) { mob.isValid = false; delete bot.entities[0] } }
+  setTimeout(() => { for (const b of others) { b.isValid = false } bot.entities = {} }, 1500)
+  try {
+    await attack(bot, target, { ...FAST, swingEveryMs: 100, giveUpAfterMs: 3000 })
+    assert.ok(bot.calls.filter((c) => c === 'hit 1').length >= 4, 'it killed the one in reach')
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('with blazes about to fire all round and none in reach, it defends a while, then presses on toward one', async () => {
+  const target = blazeAt(1, 8) // out of reach
+  const others = [blazeAt(2, -6), blazeAt(3, 0, 65, 6), blazeAt(4, 0, 65, -6)]
+  for (const b of others) b.metadata[FLAGS] = 1
+  const bot = blazeBot({ blazes: [target, ...others] })
+  const started = Date.now()
+  let setOffAfter = null
+  const setGoal = bot.pathfinder.setGoal
+  bot.pathfinder.setGoal = (goal) => { if (goal && setOffAfter === null) setOffAfter = Date.now() - started; setGoal(goal) }
+  setTimeout(() => { target.isValid = false; for (const b of others) b.isValid = false; bot.entities = {} }, 3500)
+  try {
+    await attack(bot, target, { ...FAST, giveUpAfterMs: 6000 })
+    assert.ok(setOffAfter !== null, 'set off toward one of them after defending a while')
+    assert.ok(setOffAfter >= 2000, `(after defending first: ${setOffAfter}ms)`)
+  } finally {
+    bot.stopWalking()
+  }
 })

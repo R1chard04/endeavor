@@ -30,6 +30,7 @@ const FLAMMABLE = /log|wood|planks|leaves|wool|carpet|hay|bookshelf|fence|stairs
  * @param skip - positions (as strings) of lava we couldn't get to before
  */
 export function canCastObsidian (bot, skip = new Set()) {
+  if (bot.game?.dimension === 'the_nether') return false // no water there
   return countItem(bot, 'bucket') > 0 && countItem(bot, 'water_bucket') > 0 && Boolean(findLavaToScoop(bot, skip))
 }
 

@@ -1,0 +1,75 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "Island to island over a void, differing in all three: 18 across in x, 16 in z, 5 up",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 0.5 118 0.5"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -23 80 -23 23 98 0 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -23 80 1 23 98 23 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -11 98 -7 -9 98 -5 minecraft:stone"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 7 103 9 9 103 11 minecraft:stone"
+    },
+    {
+      "console": "gamemode creative Tester"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Tester 8.5 104 10.5"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor -9.5 99 -5.5"
+    },
+    {
+      "console": "effect give Endeavor minecraft:instant_health 1 5 true"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!come"
+    },
+    {
+      "trace": 180,
+      "every": 5,
+      "untilLog": "Done: come|couldn't finish|I died"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "check": "got across",
+      "near": [
+        8.5,
+        104,
+        10.5
+      ],
+      "within": 3
+    },
+    {
+      "check": "never fell",
+      "neverBelow": 98.5
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "finished the job",
+      "inLog": "Done: come"
+    }
+  ]
+}

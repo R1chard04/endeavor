@@ -1,0 +1,66 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "Island to island over a void, 14 across and 12 down (a fall that would hurt badly): it says it can't get there, and stays put",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 0.5 118 0.5"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -23 80 -23 23 98 0 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -23 80 1 23 98 23 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -1 110 -9 1 110 -7 minecraft:stone"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -1 98 5 1 98 7 minecraft:stone"
+    },
+    {
+      "console": "gamemode creative Tester"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Tester 0.5 99 6.5"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 0.5 111 -7.5"
+    },
+    {
+      "console": "effect give Endeavor minecraft:instant_health 1 5 true"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!come"
+    },
+    {
+      "trace": 180,
+      "every": 5,
+      "untilLog": "Done: come|couldn't finish|I died"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "check": "said it can't get there",
+      "inLog": "can't find a way to you"
+    },
+    {
+      "check": "didn't jump",
+      "neverBelow": 110.5
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    }
+  ]
+}

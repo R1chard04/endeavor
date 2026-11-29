@@ -181,3 +181,49 @@ test('a step through flowing water costs more, so routes go around currents wher
   const costTo = (world) => movesTo(createMovements(fakeBot(world)).getNeighbors(at(2, 62, 2)), 3, 62, 2)[0].cost
   assert.ok(costTo(stream(2)) > costTo(stream(0)) + 2)
 })
+
+test("won't step onto a magma block (it burns whoever stands on it)", () => {
+  const ground = (pos) => (pos.x === 1 && pos.y === 63 && pos.z === 0 ? 'magma_block' : pos.y < 64 ? 'stone' : 'air')
+  const moves = createMovements(fakeBot(ground)).getNeighbors(at(0, 64, 0))
+  assert.equal(movesTo(moves, 1, 64, 0).length, 0, 'not onto the magma')
+  assert.equal(movesTo(moves, -1, 64, 0).length, 1, 'stone is fine')
+})
+
+test('edge guard: a dangerous drop beside us is 4+ blocks down, or lava; a small step is not', async () => {
+  const { dropBeside } = await import('../src/movement.js')
+  const { Vec3 } = await import('vec3')
+  // A bridge along z at x = 0, y = 63; what's beside it depends on the test.
+  const botOver = (beside) => ({
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    blockAt: (p) => {
+      if (p.x === 0 && p.y === 63) return { name: 'stone', boundingBox: 'block' }
+      const name = beside(p) ?? 'air'
+      return { name, boundingBox: name === 'air' || name === 'lava' || name === 'water' ? 'empty' : 'block' }
+    }
+  })
+  assert.equal(dropBeside(botOver(() => null)), true, 'nothing under the sides: a long fall')
+  assert.equal(dropBeside(botOver((p) => (p.y === 62 ? 'stone' : null))), false, 'a step down of one is fine')
+  assert.equal(dropBeside(botOver((p) => (p.y === 61 ? 'lava' : null))), true, 'lava below, however close')
+  assert.equal(dropBeside(botOver((p) => (p.y <= 63 ? 'stone' : null))), false, 'solid ground all round')
+})
+
+test('edge guard: only sneaks when the next step is level (sneaking would stop a planned step down)', async () => {
+  const { nextStepLevel } = await import('../src/movement.js')
+  const { Vec3 } = await import('vec3')
+  const bot = { entity: { position: new Vec3(0.5, 64, 0.5) } }
+  assert.equal(nextStepLevel(bot, [{ x: 0, y: 64, z: 0 }, { x: 0, y: 64, z: 1 }]), true)
+  assert.equal(nextStepLevel(bot, [{ x: 0, y: 64, z: 0 }, { x: 0, y: 63, z: 1 }]), false, 'stepping down')
+  assert.equal(nextStepLevel(bot, []), false, 'no route: leave it be')
+})
+
+test('drops: up to 6 when healthy, costing extra past 3; just 3 when hurt', async () => {
+  const { adjustDrops } = await import('../src/movement.js')
+  const bot = new EventEmitter()
+  bot.health = 20
+  bot.pathfinder = { movements: { maxDropDown: 4 } }
+  adjustDrops(bot)
+  assert.equal(bot.pathfinder.movements.maxDropDown, 7, 'a fall of 6 (it counts to the block it lands on)')
+  bot.health = 8
+  bot.emit('health')
+  assert.equal(bot.pathfinder.movements.maxDropDown, 4, 'a fall of 3, which does no harm')
+})

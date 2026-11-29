@@ -27,11 +27,21 @@ export function worn (bot, slot) {
   return bot.inventory.slots[bot.getEquipmentDestSlot(slot)] ?? null
 }
 
-/** Put on anything better than what we're wearing, and hold a shield. Quick if there's nothing to do. */
+/**
+ * Put on anything better than what we're wearing, and hold a shield. Quick
+ * if there's nothing to do. In the Nether, one piece is gold if we have one:
+ * piglins attack anyone not wearing gold.
+ */
 export async function wearBestGear (bot) {
   const items = bot.inventory.items()
+  const goldSlot = bot.game?.dimension === 'the_nether' ? goldPieceSlot(bot, items) : null
+  if (goldSlot) {
+    const gold = items.find((i) => i.name === `golden_${ARMOR_SLOTS[goldSlot]}`)
+    if (gold && !worn(bot, goldSlot)?.name?.startsWith('golden_')) await bot.equip(gold, goldSlot)
+  }
   for (const slot of Object.keys(ARMOR_SLOTS)) {
-    const best = bestArmorPiece(items, slot)
+    if (slot === goldSlot) continue
+    const best = bestArmorPiece(bot.inventory.items(), slot)
     if (best && armorRank(best.name) > armorRank(worn(bot, slot)?.name)) await bot.equip(best, slot)
   }
   const shield = items.find((i) => i.name === 'shield')
@@ -56,4 +66,11 @@ export function gearSummary (bot) {
     .filter(Boolean)
     .map((item) => item.displayName)
   return names.join(', ') || 'nothing'
+}
+
+// Which slot to wear gold in: the one already gold, or else the first we
+// have a gold piece for, boots first (they cost the least protection).
+function goldPieceSlot (bot, items) {
+  for (const slot of ['feet', 'head', 'legs', 'torso']) if (worn(bot, slot)?.name?.startsWith('golden_')) return slot
+  return ['feet', 'head', 'legs', 'torso'].find((slot) => items.some((i) => i.name === `golden_${ARMOR_SLOTS[slot]}`)) ?? null
 }

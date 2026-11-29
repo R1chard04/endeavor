@@ -1,0 +1,16 @@
+{
+  "world": "flat",
+  "about": "The harness works: Endeavor joins, answers, and can be sent to the Nether",
+  "steps": [
+    { "wait": 2 },
+    { "console": "gamemode spectator Tester" },
+    { "check": "answers in chat", "chat": "!status", "expect": "Health" },
+    { "check": "full health", "health": 20 },
+    { "console": "execute in minecraft:the_nether run tp Tester 0 120 3" },
+    { "console": "execute in minecraft:the_nether run fill -3 118 -3 3 118 3 minecraft:netherrack" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 119 0.5" },
+    { "wait": 4 },
+    { "where": true },
+    { "check": "in the Nether", "console": "execute as Endeavor at @s if dimension minecraft:the_nether", "expect": "Test passed" }
+  ]
+}

@@ -262,7 +262,7 @@ export function findNearest (bot, blockIds, skipped = new Set()) {
     if (block.name.endsWith('_ore') && touches(bot, pos, 'water')) continue
     // Next to lava, the lava runs into the hole and the drop burns in it.
     // Obsidian with lava only under it (the usual kind) we can still mine, with water.
-    const overLava = block.name === 'obsidian' && lavaOnlyBelow(bot, pos) && countItem(bot, 'water_bucket') > 0
+    const overLava = block.name === 'obsidian' && lavaOnlyBelow(bot, pos) && countItem(bot, 'water_bucket') > 0 && bot.game?.dimension !== 'the_nether'
     if (touches(bot, pos, 'lava') && !overLava) continue
     // Don't take apart a portal.
     if (block.name === 'obsidian' && touches(bot, pos, 'nether_portal')) continue

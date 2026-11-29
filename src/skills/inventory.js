@@ -24,7 +24,7 @@ export function inventoryMap (bot) {
 // (Not flint: it's for flint and steel.)
 const JUNK = new Set([
   'granite', 'diorite', 'andesite', 'tuff', 'calcite', 'gravel', 'sandstone',
-  'netherrack', 'pointed_dripstone', 'dripstone_block', 'wheat_seeds',
+  'pointed_dripstone', 'dripstone_block', 'wheat_seeds',
   // Cave and forest clutter it picks up on the way and never uses.
   'moss_block', 'moss_carpet', 'leaf_litter', 'azalea', 'flowering_azalea', 'hanging_roots',
   'glow_lichen', 'small_dripleaf', 'big_dripleaf', 'spore_blossom', 'cobweb', 'smooth_basalt',
@@ -35,7 +35,9 @@ const JUNK = new Set([
 const TOOL_TIERS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
 const TOOL_KINDS = ['pickaxe', 'axe', 'shovel', 'sword', 'hoe']
 const OUTGROWN_BELOW = TOOL_TIERS.indexOf('iron') // once it holds iron or better, tools below that are junk
-const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 4 }
+// (Netherrack is what it builds with in the Nether: it used to throw it all
+// away, and ran out of blocks to climb up to a blaze spawner with.)
+const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 4, netherrack: 64 }
 // Throw junk away once fewer slots than this are free. Each kind of junk
 // takes a slot of its own (granite, diorite, tuff, gravel...), so mining
 // soon fills the inventory with it.

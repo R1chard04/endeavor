@@ -1,0 +1,12 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Piglins, and Endeavor wears no gold: they attack, and it fights back and wins",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 6.5 99 0.5 {IsBaby:0b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 6.5 99 3.5 {IsBaby:0b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:piglin 4.5 99 -4.5 {IsBaby:0b}" },
+    { "trace": 45, "every": 5 },
+    { "check": "fought them all", "console": "execute in minecraft:the_nether if entity @e[type=piglin,x=0,y=100,z=0,distance=..32]", "expect": "Test failed" },
+    { "check": "survived", "health": 6 }
+  ]
+}

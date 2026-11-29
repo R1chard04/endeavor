@@ -1,0 +1,10 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A hoglin charges: Endeavor fights it (it used to ignore hoglins: the game calls them animals)",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run summon minecraft:hoglin 7.5 99 0.5" },
+    { "trace": 40, "every": 5 },
+    { "check": "killed it", "console": "execute in minecraft:the_nether if entity @e[type=hoglin,x=0,y=100,z=0,distance=..32]", "expect": "Test failed" },
+    { "check": "survived", "health": 6 }
+  ]
+}

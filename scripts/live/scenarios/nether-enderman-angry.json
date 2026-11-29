@@ -1,0 +1,12 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "An enderman turns on Endeavor: it fights back (it used to ignore angry endermen)",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run summon minecraft:enderman 6.5 99 0.5" },
+    { "wait": 1 },
+    { "console": "execute in minecraft:the_nether run damage @e[type=enderman,limit=1,x=0,y=100,z=0,distance=..32] 1 minecraft:player_attack by Endeavor" },
+    { "trace": 40, "every": 5 },
+    { "check": "killed it", "console": "execute in minecraft:the_nether if entity @e[type=enderman,x=0,y=100,z=0,distance=..32]", "expect": "Test failed" },
+    { "check": "survived", "health": 6 }
+  ]
+}

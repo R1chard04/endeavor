@@ -80,3 +80,19 @@ test('with the inventory full and nothing to throw away, says so instead of fail
   const gather = { sources: new Map([['oak_log', ['oak_log']]]), groups: new Map(), logs: ['oak_log'], depths: new Map() }
   await assert.rejects(collect(bot, gather, ['oak_log'], 1), /inventory is full/)
 })
+
+test("picking up drops gives up on one it can't get to (the collect plugin would wait for ever)", async () => {
+  const { pickUpDrops } = await import('../src/skills/drops.js')
+  const { Vec3 } = await import('vec3')
+  let stopped = false
+  const targets = new Set(['x'])
+  const bot = {
+    entities: { 1: { name: 'item', position: new Vec3(1, 64, 0) } },
+    collectBlock: { collect: () => new Promise(() => {}), targets: { clear: () => targets.clear() } },
+    pathfinder: { stop: () => { stopped = true } }
+  }
+  const started = Date.now()
+  assert.equal(await pickUpDrops(bot, new Vec3(0, 64, 0), { timeLimit: 100 }), false)
+  assert.ok(Date.now() - started < 2000)
+  assert.ok(stopped && targets.size === 0, 'and the plugin stops')
+})

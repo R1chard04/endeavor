@@ -1,0 +1,30 @@
+{
+  "world": "flat",
+  "about": "Endeavor builds a portal, goes to the Nether through it, and comes back home",
+  "steps": [
+    { "console": "difficulty easy" },
+    { "console": "gamerule doMobSpawning false" },
+    { "console": "time set 1000" },
+    { "console": "gamemode spectator Tester" },
+    { "console": "tp Tester 100.5 -55 95.5" },
+    { "console": "tp Endeavor 100.5 -60 100.5" },
+    { "console": "clear Endeavor" },
+    { "console": "give Endeavor minecraft:obsidian 10" },
+    { "console": "give Endeavor minecraft:flint_and_steel" },
+    { "console": "give Endeavor minecraft:dirt 4" },
+    { "console": "give Endeavor minecraft:iron_sword" },
+    { "wait": 3 },
+    { "chat": "!portal" },
+    { "check": "built a portal", "waitFor": "Built a Nether portal", "timeout": 60 },
+    { "chat": "!nether" },
+    { "check": "went through", "waitFor": "Done: go to the Nether", "timeout": 45 },
+    { "check": "in the Nether", "console": "execute as Endeavor at @s if dimension minecraft:the_nether", "expect": "Test passed" },
+    { "check": "stepped out of the portal (not sent straight back)", "console": "execute as Endeavor at @s unless block ~ ~ ~ minecraft:nether_portal", "expect": "Test passed" },
+    { "wait": 6 },
+    { "check": "still in the Nether", "console": "execute as Endeavor at @s if dimension minecraft:the_nether", "expect": "Test passed" },
+    { "chat": "!home" },
+    { "check": "came back", "waitFor": "Done: go home", "timeout": 45 },
+    { "check": "home", "console": "execute as Endeavor at @s if dimension minecraft:overworld", "expect": "Test passed" },
+    { "check": "unhurt", "chat": "!status", "expect": "Health (1[5-9]|20)/20" }
+  ]
+}

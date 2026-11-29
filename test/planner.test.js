@@ -277,3 +277,21 @@ test('obsidian needs a diamond pickaxe', () => {
   assert.ok(steps.indexOf('craft:diamond_pickaxe') < steps.indexOf('collect:obsidian'))
   assert.equal(gather.depths.get('diamond'), -50, 'and diamonds are looked for deep down')
 })
+
+test('golden boots: mine gold ore with an iron pickaxe, smelt it, craft them', () => {
+  const result = plan(world({ nearby: ['oak_log', 'stone', 'coal_ore'] }), { iron_pickaxe: 1, crafting_table: 1, furnace: 1 }, 'golden_boots')
+  assert.ok(result.ok, result.reason)
+  const steps = types(result)
+  assert.ok(steps.includes('collect:raw_gold'), steps.join(', '))
+  assert.ok(steps.indexOf('smelt:gold_ingot') > steps.indexOf('collect:raw_gold'))
+  assert.equal(steps.at(-1), 'craft:golden_boots')
+  assert.equal(result.steps.find((s) => s.item === 'raw_gold').count, 4)
+  assert.equal(gather.depths.get('raw_gold'), -16, 'looked for underground')
+})
+
+test('gold ore needs an iron pickaxe first', () => {
+  const result = plan(world({ nearby: ['oak_log', 'stone', 'iron_ore', 'coal_ore'] }), { stone_pickaxe: 1 }, 'raw_gold')
+  assert.ok(result.ok, result.reason)
+  const steps = types(result)
+  assert.ok(steps.indexOf('craft:iron_pickaxe') < steps.indexOf('collect:raw_gold'), steps.join(', '))
+})

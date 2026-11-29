@@ -1,0 +1,35 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "A ghast fires at Endeavor: it blocks or bats the fireballs back, and doesn't wander off after it",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:ghast 0.5 110 20.5"
+    },
+    {
+      "trace": 40,
+      "every": 5
+    },
+    {
+      "check": "defended itself",
+      "inLog": "shield from ghast|hit back a fireball"
+    },
+    {
+      "check": "didn't chase it (knockback from a blocked blast is fine)",
+      "near": [
+        0.5,
+        99,
+        0.5
+      ],
+      "within": 12
+    },
+    {
+      "check": "never went after the ghast",
+      "notInLog": "fight ghast"
+    },
+    {
+      "check": "survived well",
+      "health": 10
+    }
+  ]
+}

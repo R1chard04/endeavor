@@ -161,7 +161,7 @@ async function digDown (bot, top, depth, { signal }) {
 
 // Shuffle (sneaking, so we can't slip off an edge) until we're in the
 // middle of the block column.
-async function centerOn (bot, column, signal) {
+export async function centerOn (bot, column, signal) {
   const target = new Vec3(column.x + 0.5, 0, column.z + 0.5)
   bot.setControlState('sneak', true)
   try {

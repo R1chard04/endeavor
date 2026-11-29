@@ -9,6 +9,9 @@ import { hasBed, sleepInBed, shelter, noNightHere } from './skills/night.js'
 import { gearSummary } from './skills/equipment.js'
 import { describeStep } from './planner/planner.js'
 import { makePortal } from './skills/portal.js'
+import { goToNether, goHome } from './nether/travel.js'
+import { getBlazeRods } from './nether/blaze.js'
+import { getEnderPearls } from './nether/pearls.js'
 
 const PREFIX = '!'
 
@@ -21,6 +24,10 @@ const HELP = [
   '!come - walk to you',
   '!give [item|logs] - bring you everything, or just one kind of item',
   '!eat - eat something now',
+  '!nether - go through the portal to the Nether',
+  '!home - come back from the Nether, through the portal I came by',
+  '!rods [n] - get blaze rods from a Nether fortress (default 7)',
+  '!pearls [n] - get ender pearls from endermen, best in a warped forest (default 12)',
   '!portal - build and light a Nether portal here (I get the obsidian and flint and steel first)',
   '!sleep - sleep in my bed, or dig in for the night (I also go to bed by myself at night when idle)',
   '!inv - list what I am carrying',
@@ -96,6 +103,27 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
       job('eat', async () => {
         if (!(await eat(bot))) say(bot.food >= 20 ? "I'm not hungry" : 'I have nothing good to eat')
       })
+    },
+
+    nether () {
+      job('go to the Nether', (signal) => goToNether(bot, opts(signal)))
+    },
+
+    home () {
+      job('go home', (signal) => goHome(bot, opts(signal)))
+    },
+
+    rods (args) {
+      const count = parseCount(args[0], 7)
+      // Counted from now: the job restarts after every fight, and mustn't move the goalposts.
+      const total = countItem(bot, 'blaze_rod') + count
+      job(`get ${count} blaze rods`, (signal) => getBlazeRods(bot, count, { ...opts(signal), total }))
+    },
+
+    pearls (args) {
+      const count = parseCount(args[0], 12)
+      const total = countItem(bot, 'ender_pearl') + count
+      job(`get ${count} ender pearls`, (signal) => getEnderPearls(bot, count, { ...opts(signal), total }))
     },
 
     portal () {

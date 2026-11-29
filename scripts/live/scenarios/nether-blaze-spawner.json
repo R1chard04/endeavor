@@ -1,0 +1,16 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A blaze spawner on a nether-brick floor (as in a fortress, where fires burn out): Endeavor stays by it, fights the blazes behind its shield, and gets 7 blaze rods without dying",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:nether_bricks" },
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "execute in minecraft:the_nether run setblock 0 99 10 minecraft:spawner{SpawnData:{entity:{id:\"minecraft:blaze\"}}}" },
+    { "wait": 1 },
+    { "chat": "!rods 7" },
+    { "trace": 720, "every": 15, "untilLog": "Done: get 7 blaze rods|finish \"get 7 blaze rods\"|I died" },
+    { "check": "got 7 blaze rods", "chat": "!inv", "expect": "([7-9]|\\d\\d) Blaze Rod" },
+    { "check": "alive and well", "health": 4 },
+    { "check": "never died", "notInLog": "I died" },
+    { "check": "finished the job", "inLog": "Done: get 7 blaze rods" }
+  ]
+}

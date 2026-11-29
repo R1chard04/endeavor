@@ -1,0 +1,15 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A magma cube among zombified piglins: Endeavor kills it without angering any of them",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run summon minecraft:zombified_piglin 6.5 99 1.5" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:zombified_piglin 6.5 99 -0.5" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:zombified_piglin 7.5 99 0.5" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:zombified_piglin 4.5 99 2.5" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:magma_cube 5.5 99 0.5 {Size:1}" },
+    { "trace": 30, "every": 5 },
+    { "check": "killed the magma cubes", "console": "execute in minecraft:the_nether if entity @e[type=magma_cube,x=0,y=100,z=0,distance=..32]", "expect": "Test failed" },
+    { "check": "never fought a zombified piglin", "notInLog": "fight zombified_piglin" },
+    { "check": "none of them came for it", "health": 16 }
+  ]
+}

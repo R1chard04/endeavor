@@ -11,8 +11,10 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
     "test": "node --test",
+    "test:live": "node scripts/live/run.mjs",
     "server:setup": "node scripts/setup-server.js",
-    "server:start": "sh scripts/start-server.sh"
+    "server:start": "sh scripts/start-server.sh",
+    "datapack": "node scripts/install-datapack.js"
   },
   "dependencies": {
     "minecraft-data": "^3.119.0",

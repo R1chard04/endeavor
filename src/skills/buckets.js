@@ -60,6 +60,11 @@ async function fillFrom (bot, water, signal) {
   return false
 }
 
+/** Water works here: in the Nether it boils away the moment it's poured. */
+export function waterWorks (bot) {
+  return bot.game?.dimension !== 'the_nether'
+}
+
 export function lavaNear (bot, distance) {
   return Boolean(bot.findBlock({ matching: bot.registry.blocksByName.lava.id, maxDistance: distance }))
 }
@@ -78,7 +83,7 @@ export function hasWaterBucket (bot) {
  */
 export async function douse (bot, { signal, done } = {}) {
   const full = bot.inventory.items().find((i) => i.name === 'water_bucket')
-  if (!full) return false
+  if (!full || !waterWorks(bot)) return false
   await bot.equip(full, 'hand')
   await bot.look(bot.entity.yaw, -Math.PI / 2, true) // straight down
   bot.activateItem()

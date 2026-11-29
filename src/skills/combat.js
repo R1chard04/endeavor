@@ -1,8 +1,10 @@
 // Fighting: pick the best weapon, chase a mob and hit it until it dies.
 
 import pathfinderPkg from 'mineflayer-pathfinder'
+import { Vec3 } from 'vec3'
 import { sleep } from '../util.js'
 import { reachableInWater } from './swimming.js'
+import { alwaysHostile, isThreat, isNeutral, worthChasing, bystandersNear, blazeCharging } from './mobs.js'
 
 const { goals } = pathfinderPkg
 
@@ -23,22 +25,48 @@ const NO_ROUTE_MS = 5000 // give up once the pathfinder has found no way to the 
 export const CREEPER_DANGER = 7 // blocks
 const SAFE_FROM_BLAST = 9 // blocks
 
-// Hostile mobs worth fighting. Endermen and zombified piglins only attack if
-// you provoke them, so the bot leaves them alone.
-const NEUTRAL = new Set(['enderman', 'zombified_piglin', 'piglin', 'piglin_brute'])
-const EXTRA_HOSTILE = new Set(['slime', 'magma_cube', 'phantom', 'shulker', 'ghast'])
+// A swing at this share of full strength doesn't sweep (it does a bit less damage).
+const NO_SWEEP = 0.8
+// Fliers (blazes) hover and shoot: fought their own way (fightFliers).
+export const FLIERS = new Set(['blaze'])
+// Fight every flier this close: blazes shoot from up to 48 blocks, and
+// ones that see us hang back where they are (16 left some shooting at us
+// from 20 blocks while the bot thought the fight was over).
+export const FLIER_RANGE = 32
+const QUIET_MS = 3000 // ...until none has been about for this long
+const EYE_HEIGHT = 1.62
+const FLIER_REACH = 2.9 // eyes to the nearest bit of it (a player's reach is 3)
+export const FLIER_HEIGHT = 3 // feet above ours: higher than this we can't reach one, even right under it
+// Then the reflexes take over (take cover, heal). Several blazes hurt fast,
+// walling in takes a couple of seconds with the shield down, and a fire
+// keeps burning for several seconds after: at 10, and at 12, it died in its
+// box more than once.
+export const HOLD_UNTIL_HEALTH = 14
+export const HOLD_UNTIL_HEALTH_BURNING = 16
+const STALEMATE_MS = 8000
+const CHARGE_MS = 3000 // a blaze glows this long before it fires...
+const FACE_SHOOTER_AFTER_MS = 2000 // ...so turn the shield to it after this
+const FIREBALL_WATCH = 10 // blocks: turn to face a fireball coming at us from this close
+const FIREBALL_LANDING = 4 // ...or, while pressing on, this close
+const DEFEND_MAX_MS = 2500 // facing shots this long without a break...
+const PRESS_MS = 1500 // ...then press on for this long
 
 // Mobs that shoot from range. They keep firing while you chase them.
 export const ARCHERS = new Set(['skeleton', 'stray', 'bogged', 'parched', 'pillager', 'piglin', 'witch', 'blaze'])
 
+/** Hostile by nature. (Whether a mob is after us right now: isThreat in mobs.js.) */
 export function isHostile (entity) {
-  if (!entity?.name || NEUTRAL.has(entity.name)) return false
-  return entity.type === 'hostile' || EXTRA_HOSTILE.has(entity.name)
+  return alwaysHostile(entity)
 }
 
-/** The closest hostile mob within `range` blocks, or null. `skip` leaves some out. */
+/**
+ * The closest mob within `range` blocks that's a threat to us and worth
+ * fighting, or null. `skip` leaves some out. Neutral mobs only once they've
+ * turned on us; ghasts never (we can't get at them).
+ */
 export function nearestHostile (bot, range, skip = () => false) {
-  return bot.nearestEntity((e) => isHostile(e) && e.position.distanceTo(bot.entity.position) <= range && !skip(e))
+  return bot.nearestEntity((e) => isThreat(bot, e) && worthChasing(e) &&
+    e.position.distanceTo(bot.entity.position) <= range && !skip(e))
 }
 
 export async function equipWeapon (bot) {
@@ -58,10 +86,14 @@ export async function attack (bot, entity, {
   giveUpAfterMs = 30_000,
   noRouteMs = NO_ROUTE_MS,
   swingEveryMs = SWING_EVERY_MS,
-  tickMs = TICK_MS
+  tickMs = TICK_MS,
+  provoke = false // for going after a neutral mob on purpose (endermen, for pearls)
 } = {}) {
   if (!reachableInWater(bot, entity)) return false
+  // Never start a fight with a mob that leaves us alone, unless asked to.
+  if (isNeutral(entity) && !isThreat(bot, entity) && !provoke) return false
   await equipWeapon(bot)
+  if (FLIERS.has(entity.name)) return fightFliers(bot, entity, { signal, giveUpAfterMs: Math.max(giveUpAfterMs, 60_000), swingEveryMs, tickMs })
   // "Can't get there" has to come from the pathfinder, not from how fast
   // we're closing in: a slow approach (shield raised, a skeleton backing off)
   // looks just like a dead end otherwise.
@@ -91,8 +123,11 @@ export async function attack (bot, entity, {
     while (entity.isValid && Date.now() - started < giveUpAfterMs) {
       signal?.throwIfAborted()
       const distance = bot.entity.position.distanceTo(entity.position)
-      const aim = entity.position.offset(0, entity.height * 0.7, 0)
-      if (distance <= REACH && Date.now() - lastSwing >= swingEveryMs) {
+      const aim = entity.position.offset(0, entity.height * aimAt(entity), 0)
+      // With a mob we mustn't hit right by it, swing a little short of full
+      // strength: a full-strength sword hit sweeps onto it too.
+      const wait = bystandersNear(bot, entity).length > 0 ? swingEveryMs * NO_SWEEP : swingEveryMs
+      if (distance <= REACH && Date.now() - lastSwing >= wait) {
         raise(false) // can't swing with the shield up
         await bot.lookAt(aim, true)
         bot.attack(entity)
@@ -118,6 +153,9 @@ export async function attack (bot, entity, {
   }
   return !entity.isValid
 }
+
+// How far up a mob to aim. Not an enderman's eyes: meeting them up close makes it teleport away.
+const aimAt = (entity) => (entity.name === 'enderman' ? 0.4 : 0.7)
 
 /** Run directly away from a mob for a few seconds, or until `far` says we're far enough. */
 export async function runFrom (bot, entity, { signal, seconds = 4, far = () => false } = {}) {
@@ -147,24 +185,33 @@ export function hissingCreeper (bot, range = CREEPER_DANGER) {
 }
 
 /**
- * Hold up a shield toward a hissing creeper until it has blown up (a shield
- * facing the blast stops all of it) or calmed down.
+ * Hold up a shield toward a mob until the danger's over: a hissing creeper
+ * until it has blown up (a shield facing the blast stops all of it) or
+ * calmed down, a ghast while it fires.
+ * @param opts.keepUp - while this is true (default: the creeper is hissing)
  */
-export async function shieldFrom (bot, creeper, { signal, maxMs = 4000 } = {}) {
+export async function shieldFrom (bot, mob, { signal, maxMs = 4000, keepUp = () => isHissing(bot, mob) } = {}) {
   bot.pathfinder.setGoal(null)
   bot.clearControlStates()
-  await bot.lookAt(creeper.position.offset(0, creeper.height / 2, 0), true)
+  await bot.lookAt(mob.position.offset(0, mob.height / 2, 0), true)
   bot.activateItem(true) // off hand
   try {
     const until = Date.now() + maxMs
-    while (creeper.isValid && isHissing(bot, creeper) && Date.now() < until) {
-      await bot.lookAt(creeper.position.offset(0, creeper.height / 2, 0), true)
+    while (mob.isValid && keepUp() && Date.now() < until) {
+      await bot.lookAt(mob.position.offset(0, mob.height / 2, 0), true)
       await sleep(50, signal)
     }
-    if (!creeper.isValid) await sleep(300, signal) // the blast lands a moment after the creeper disappears
+    if (!mob.isValid) await sleep(300, signal) // a creeper's blast lands a moment after it disappears
   } finally {
     bot.deactivateItem()
   }
+}
+
+/** Hit a ghast's fireball as it comes at us: it flies back the way it came. */
+export async function deflect (bot, fireball) {
+  bot.deactivateItem() // can't swing with the shield up
+  await bot.lookAt(fireball.position, true)
+  bot.attack(fireball)
 }
 
 /**
@@ -181,4 +228,205 @@ export async function escapeCreeper (bot, creeper, { signal } = {}) {
   }
   const far = () => !creeper.isValid || creeper.position.distanceTo(bot.entity.position) > SAFE_FROM_BLAST
   await runFrom(bot, creeper, { signal, seconds: 4, far })
+}
+
+/**
+ * Fight fliers (blazes) behind the shield. A blaze that can see us hangs
+ * back 6-8 blocks and keeps shooting (it only comes in when it can't), so
+ * standing still they just pile up: go to the nearest one we can get under,
+ * shield up all the way (it blocks the fireballs from in front), and lower it
+ * only to swing once it's in reach. One that's out of reach (too high, no
+ * way there), face it behind the shield until it comes down or another is
+ * closer. Whatever we're doing, a fireball coming at us or another blaze
+ * about to fire comes first: stop and face it, shield up. Ends when none has been about for a few seconds, or health gets
+ * low (the reflexes then take cover and heal). Resolves to true if `first` is dead.
+ */
+export async function fightFliers (bot, first, {
+  signal, giveUpAfterMs = 60_000, swingEveryMs = SWING_EVERY_MS, tickMs = TICK_MS, noRouteMs = NO_ROUTE_MS
+} = {}) {
+  bot.pathfinder.setGoal(null)
+  const useShield = holdingShield(bot)
+  let shieldUp = false
+  const raise = (up) => {
+    if (up === shieldUp || !useShield) return
+    if (up) bot.activateItem(true)
+    else bot.deactivateItem()
+    shieldUp = up
+  }
+  // Which mob the pathfinder is taking us to, and since when it's found no way there.
+  let following = null
+  const noRoute = new Map()
+  const onPath = ({ status }) => {
+    if (!following) return
+    if (status === 'noPath' || status === 'timeout') { if (!noRoute.has(following.id)) noRoute.set(following.id, Date.now()) } else noRoute.delete(following.id)
+  }
+  const follow = (mob) => {
+    if (mob === following) return
+    following = mob
+    bot.pathfinder.setGoal(mob ? new GoalBelow(mob, 1) : null, Boolean(mob))
+  }
+  const gettable = (mob) => mob.position.y - bot.entity.position.y <= FLIER_HEIGHT &&
+    !(noRoute.has(mob.id) && Date.now() - noRoute.get(mob.id) > noRouteMs)
+  bot.on('path_update', onPath)
+  const started = Date.now()
+  let lastSwing = 0
+  let quietSince = null
+  let target = null
+  // Progress: a swing, a shot blocked, or getting closer. Without any for a
+  // while it's a standoff (one hanging above a fortress floor we're under,
+  // say, that can't see us either): leave it to the reflexes to let it be.
+  let progressAt = Date.now()
+  let closest = Infinity
+  const chargedSince = new Map() // blaze id -> when we saw it start glowing
+  let defendingSince = null // facing shots, without a break, since then
+  let pressUntil = 0 // ...and so pressing on, regardless, until then
+  const seen = new Map() // fireball id -> where it was last tick
+  try {
+    while (Date.now() - started < giveUpAfterMs && bot.health > coverAt(bot) && Date.now() - progressAt < STALEMATE_MS) {
+      signal?.throwIfAborted()
+      // Stick with the one we're after while we can get at it; else the nearest we can; else the nearest.
+      const fliers = fliersNear(bot)
+      for (const f of fliers) {
+        // (One already glowing when we first see it may be about to fire: assume so.)
+        if (!blazeCharging(bot, f)) chargedSince.delete(f.id)
+        else if (!chargedSince.has(f.id)) chargedSince.set(f.id, Date.now() - (Date.now() - started < tickMs * 2 ? CHARGE_MS : 0))
+      }
+      if (!(target?.isValid && fliers.includes(target) && gettable(target))) {
+        const next = fliers.find(gettable) ?? fliers[0] ?? null
+        if (next !== target) closest = Infinity
+        target = next
+      }
+      if (!target) {
+        follow(null)
+        raise(false)
+        quietSince ??= Date.now()
+        if (Date.now() - quietSince > QUIET_MS) break
+        await sleep(tickMs, signal)
+        continue
+      }
+      quietSince = null
+      const aim = target.position.offset(0, target.height * 0.5, 0)
+      const reach = reachTo(bot, target)
+      // Something about to hit us comes next: a fireball on its way, or
+      // another blaze about to fire (it glows for 3 seconds first): stop and
+      // turn the shield to it (it covers the side we face). But a swing at
+      // the one in reach comes first (the shield's only down for a moment),
+      // and defending can't go on for ever: with blazes all round one is
+      // always about to fire, and the bot stood behind its shield and never
+      // hit back. After a while of it, press on regardless, turning only for
+      // a fireball that's about to land.
+      const canSwing = reach <= FLIER_REACH && Date.now() - lastSwing >= swingEveryMs
+      const pressing = Date.now() < pressUntil
+      const fireball = incoming(bot, seen, pressing ? FIREBALL_LANDING : FIREBALL_WATCH)
+      const danger = canSwing ? null : fireball ?? (pressing ? null : aboutToFire(bot, fliers, target, chargedSince))
+      if (danger) {
+        progressAt = Date.now()
+        defendingSince ??= Date.now()
+        if (Date.now() - defendingSince > DEFEND_MAX_MS) {
+          pressUntil = Date.now() + PRESS_MS
+          defendingSince = null
+        }
+        follow(null)
+        raise(true)
+        await bot.lookAt(danger.position, true)
+        await sleep(tickMs, signal)
+        continue
+      }
+      defendingSince = null
+      if (reach < closest - 0.5) {
+        closest = reach
+        progressAt = Date.now()
+      }
+      if (reach <= FLIER_REACH) {
+        follow(null)
+        await bot.lookAt(aim, true)
+        if (Date.now() - lastSwing >= swingEveryMs) {
+          raise(false) // can't swing with the shield up
+          bot.attack(target)
+          lastSwing = progressAt = Date.now()
+        } else {
+          raise(true)
+        }
+      } else {
+        raise(true)
+        if (gettable(target)) {
+          follow(target) // the pathfinder turns us toward it as we go, so the shield faces it
+        } else {
+          follow(null)
+          await bot.lookAt(aim, true)
+        }
+      }
+      await sleep(tickMs, signal)
+    }
+  } finally {
+    bot.removeListener('path_update', onPath)
+    if (following) bot.pathfinder.setGoal(null)
+    raise(false)
+  }
+  return !first.isValid
+}
+
+// A blaze that isn't the one we're after and is about to fire: the one closest to it.
+function aboutToFire (bot, fliers, target, chargedSince) {
+  const soonest = fliers.filter((f) => f !== target && chargedSince.has(f.id) && Date.now() - chargedSince.get(f.id) >= FACE_SHOOTER_AFTER_MS)
+    .sort((a, b) => chargedSince.get(a.id) - chargedSince.get(b.id))
+  return soonest[0] ?? null
+}
+
+// A blaze's fireball coming our way: it moved toward us since the last tick
+// (`seen` keeps where each was). One we've only just seen counts if it's close.
+function incoming (bot, seen, range = FIREBALL_WATCH) {
+  const me = bot.entity.position.offset(0, 1, 0)
+  let found = null
+  for (const e of Object.values(bot.entities ?? {})) {
+    if (e.name !== 'small_fireball') continue
+    const toMe = me.minus(e.position)
+    const distance = toMe.norm()
+    const before = seen.get(e.id)
+    seen.set(e.id, e.position.clone())
+    if (distance > range) continue
+    const coming = before ? before.distanceTo(me) > distance + 0.05 : distance < range / 2
+    if (coming && (!found || distance < found.distance)) found = { position: e.position, distance }
+  }
+  for (const id of seen.keys()) if (!bot.entities?.[id]) seen.delete(id)
+  return found
+}
+
+/** The health to stop fighting fliers at and wall ourselves in: higher while on fire (it keeps burning). */
+export function coverAt (bot) {
+  const flags = bot.entity?.metadata?.[0]
+  const burning = typeof flags === 'number' && (flags & 0x01) !== 0
+  return burning ? HOLD_UNTIL_HEALTH_BURNING : HOLD_UNTIL_HEALTH
+}
+
+// Fliers within range, nearest first.
+function fliersNear (bot) {
+  const here = bot.entity.position
+  return Object.values(bot.entities ?? {})
+    .filter((e) => FLIERS.has(e.name) && e.isValid !== false && e.position.distanceTo(here) <= FLIER_RANGE)
+    .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))
+}
+
+/** How far a mob is from our eyes to the nearest point of it: what a player's reach is measured by. */
+export function reachTo (bot, entity) {
+  const eye = bot.entity.position.offset(0, EYE_HEIGHT, 0)
+  const p = entity.position
+  const half = (entity.width ?? 0.6) / 2
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+  const nearest = new Vec3(clamp(eye.x, p.x - half, p.x + half), clamp(eye.y, p.y, p.y + (entity.height ?? 1.8)), clamp(eye.z, p.z - half, p.z + half))
+  return eye.distanceTo(nearest)
+}
+
+// To the ground under (or right by) a mob that hovers: within `range` across, any height up to FLIER_HEIGHT.
+class GoalBelow extends goals.GoalFollow {
+  heuristic (node) {
+    return Math.hypot(this.x - node.x, this.z - node.z) + Math.max(0, Math.abs(this.y - node.y) - FLIER_HEIGHT)
+  }
+
+  isEnd (node) {
+    const dx = this.x - node.x
+    const dz = this.z - node.z
+    const dy = this.y - node.y
+    return dx * dx + dz * dz <= this.rangeSq && dy >= -1 && dy <= FLIER_HEIGHT
+  }
 }

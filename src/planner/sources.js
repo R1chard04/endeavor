@@ -38,9 +38,9 @@ const SMELTS = {
 
 // Items found mostly deep down: if none is in sight, head down to about this
 // height to look (the bot sees 64 blocks around it). Diamonds are most common
-// near the bottom of the world, and lava (for making obsidian) sits at y = -55
-// in deep caves.
-const DEPTHS = { diamond: -50, obsidian: -50 }
+// near the bottom of the world, lava (for making obsidian) sits at y = -55 in
+// deep caves, and gold ore is most common around y = -16.
+const DEPTHS = { diamond: -50, obsidian: -50, raw_gold: -16 }
 
 // item -> an empty container you fill from a block in the world
 const FILLS = {
@@ -97,6 +97,9 @@ export function buildGatherData (mcData) {
   add('gravel', ['gravel'], 1.5)
   add('coal', ['coal_ore', 'deepslate_coal_ore'], 2)
   add('raw_iron', ['iron_ore', 'deepslate_iron_ore'], 3)
+  // Stage 6, golden boots (piglins leave anyone wearing gold alone). Gold ore
+  // is rarer than iron and mostly underground; it needs an iron pickaxe.
+  add('raw_gold', ['gold_ore', 'deepslate_gold_ore'], 5)
   // Stage 5, the Nether portal. Gravel drops flint one time in ten.
   add('flint', ['gravel'], 4)
   add('diamond', ['diamond_ore', 'deepslate_diamond_ore'], 6)

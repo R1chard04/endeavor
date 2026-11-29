@@ -6,13 +6,16 @@
 //   npm start -- --get stone_pickaxe       do one job as soon as it spawns
 //   npm start -- --wood 10 --exit          chop 10 logs, then disconnect
 
-import { parseArgs } from 'node:util'
+import { parseArgs, format } from 'node:util'
+import { createWriteStream, mkdirSync, renameSync, statSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
 import pathfinderPkg from 'mineflayer-pathfinder'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
-import { createMovements } from './movement.js'
-import { fixRegistry, fixToolPlugin } from './fixes.js'
+import { createMovements, guardEdges, adjustDrops } from './movement.js'
+import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir } from './fixes.js'
 import { buildGatherData } from './planner/sources.js'
 import { TaskRunner } from './tasks.js'
 import { Reflexes } from './survival/reflexes.js'
@@ -35,7 +38,18 @@ const { values: cli } = parseArgs({
   }
 })
 
-const log = (...args) => console.log(new Date().toLocaleTimeString(), ...args)
+// Everything it logs also goes to a file (.endeavor/endeavor.log), so what
+// happened can be read afterwards. The previous one is kept as endeavor.log.1
+// once it gets big.
+const LOG_FILE = process.env.ENDEAVOR_LOG ?? join(dirname(fileURLToPath(import.meta.url)), '..', '.endeavor', 'endeavor.log')
+mkdirSync(dirname(LOG_FILE), { recursive: true })
+try { if (statSync(LOG_FILE).size > 10_000_000) renameSync(LOG_FILE, `${LOG_FILE}.1`) } catch {}
+const logFile = createWriteStream(LOG_FILE, { flags: 'a' })
+const log = (...args) => {
+  const line = format(new Date().toLocaleString(), ...args)
+  console.log(line)
+  logFile.write(line + '\n')
+}
 
 // Survives reconnects, unlike the bot object.
 const state = {
@@ -67,8 +81,24 @@ function connect () {
     await bot.waitForChunksToLoad()
     fixRegistry(bot.registry)
     fixToolPlugin(bot)
+    fixPathfinderStop(bot)
+    fixTowerPlacement(bot)
+    fixPathStartInAir(bot)
 
     bot.pathfinder.setMovements(createMovements(bot))
+    guardEdges(bot)
+    adjustDrops(bot)
+    // ENDEAVOR_DEBUG_PATH=1: log every route the pathfinder plans, and why it drops one.
+    if (process.env.ENDEAVOR_DEBUG_PATH) {
+      bot.on('path_update', (r) => log(`path: ${r.status}, ${r.path.length} steps (${r.visitedNodes} looked at), from ${bot.entity.position.floored()}${r.path.length ? ` to ${r.path.at(-1).x},${r.path.at(-1).y},${r.path.at(-1).z}` : ''}`))
+      bot.on('path_reset', (reason) => log(`path reset: ${reason} at ${bot.entity.position.floored()}`))
+      const placeBlock = bot.placeBlock.bind(bot)
+      bot.placeBlock = (ref, face, ...rest) => placeBlock(ref, face, ...rest).catch((err) => {
+        const p = bot.entity.position
+        log(`place failed: ${err.message} (against ${ref?.name} at ${ref?.position}, face ${face}; we're at ${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}, ${bot.entity.onGround ? 'on the ground' : 'in the air'}, holding ${bot.heldItem?.name})`)
+        throw err
+      })
+    }
     // Ore is often 30+ blocks down; give the pathfinder longer to plan a dig route.
     bot.pathfinder.thinkTimeout = 10_000
     // collectBlock brings its own movement settings, which allow breaking
@@ -91,12 +121,18 @@ function connect () {
     const afterJob = () => { if (state.auto && !tasks.busy) playOnMyOwn() }
 
     bot.on('chat', createCommandHandler(bot, { gather, tasks, brain, config, log, say, setAuto, afterJob, stayUp: () => bedtime.stayUpTonight() }))
+    let died = false
     bot.on('death', () => {
       say('I died!')
+      died = true
       tasks.stop()
     })
     // Mineflayer respawns automatically; 'spawn' fires again when it does.
-    bot.on('spawn', () => { if (state.auto) playOnMyOwn() })
+    // (It also fires on going through a portal: carry on with the job then.)
+    bot.on('spawn', () => {
+      if (died && state.auto) playOnMyOwn()
+      died = false
+    })
 
     const { x, y, z } = bot.entity.position.floored()
     log(`Spawned at ${x} ${y} ${z}. Type !help in game chat.`)
