@@ -1,0 +1,57 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "One calm enderman 8 blocks off on warped nylium: Endeavor walks up, puts its boat down under it, and kills it in the boat from outside its reach",
+  "steps": [
+    {
+      "console": "gamerule mobGriefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "give Endeavor minecraft:oak_boat"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:enderman 8.5 99 0.5"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "chat": "!pearls 1"
+    },
+    {
+      "trace": 60,
+      "every": 5,
+      "untilLog": "Boat fight over|didn't get in|I died"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "check": "got it in the boat",
+      "inLog": "Got the enderman in the boat"
+    },
+    {
+      "check": "killed it there",
+      "inLog": "Boat fight over after .*: killed it"
+    },
+    {
+      "check": "untouched (it never reached us)",
+      "health": 18
+    },
+    {
+      "check": "took its boat back",
+      "chat": "!inv",
+      "expect": "Oak Boat"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!stop"
+    }
+  ]
+}

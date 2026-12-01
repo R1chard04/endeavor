@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
-import { boatSpot, standoff, axisDistance, boatTrap, pickEnderman, STANDOFF_MIN, STANDOFF_MAX } from '../src/nether/pearls.js'
+import { boatSpot, standoff, axisDistance, boatTrap, boatBeside, pickEnderman, STANDOFF_MIN, STANDOFF_MAX } from '../src/nether/pearls.js'
 import { isHandled } from '../src/skills/mobs.js'
 import { MC_VERSION } from '../src/config.js'
 
@@ -156,4 +156,164 @@ test("the fight reflex leaves an enderman stuck in a boat to the pearl job, unle
   assert.equal(trappedOutOfReach({ entity: { position: new Vec3(0, 64, 0) } }, enderman), true)
   assert.equal(trappedOutOfReach({ entity: { position: new Vec3(4, 64, 0) } }, enderman), false, 'next to it: it can hit us')
   assert.equal(trappedOutOfReach({ entity: { position: new Vec3(0, 64, 0) } }, { ...enderman, vehicle: undefined }), false, 'a loose one')
+})
+
+/**
+ * A bot and an enderman `away` blocks off on flat ground. A boat put down
+ * within 0.7 blocks of the enderman picks it up (as in the game). The fake
+ * pathfinder walks straight up to where it's asked; `reachable: false` and it
+ * gets nowhere.
+ */
+function underBot ({ away = 8, angry = false, wanders = 0, reachable = true } = {}) {
+  const bot = new EventEmitter()
+  const enderman = { id: 2, name: 'enderman', type: 'hostile', position: new Vec3(0.5 + away, 64, 0.5), width: 0.6, height: 2.9, isValid: true, metadata: [] }
+  if (angry) enderman.metadata[CREEPY] = true
+  const looks = []
+  const calls = []
+  let boatsLeft = 1
+  let nextId = 10
+  let wanderings = wanders
+  Object.assign(bot, {
+    registry,
+    entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0 },
+    entities: { 2: enderman },
+    health: 20,
+    heldItem: null,
+    inventory: {
+      items: () => [...(boatsLeft ? [{ name: 'oak_boat', count: 1 }] : []), { name: 'iron_sword', count: 1 }],
+      slots: { 45: { name: 'shield' } }
+    },
+    getEquipmentDestSlot: () => 45,
+    blockAt: flatGround(),
+    equip: async (item) => { bot.heldItem = item },
+    nearestEntity: (match) => Object.values(bot.entities).find(match) ?? null,
+    pathfinder: {
+      goto: async (goal) => {
+        if (!reachable) return
+        const to = new Vec3(goal.x + 0.5, 64, goal.z + 0.5)
+        const way = to.minus(bot.entity.position)
+        const d = Math.hypot(way.x, way.z)
+        const stop = Math.max(0, d - Math.sqrt(goal.rangeSq) + 0.2)
+        bot.entity.position = bot.entity.position.offset(way.x / d * stop, 0, way.z / d * stop)
+      },
+      // Following one: walks toward it, half a block a tick, until within range.
+      setGoal (goal) { following = reachable && goal?.entity ? goal : null }
+    },
+    lookAt: async (pos) => { looks.push(pos) },
+    activateItem (offHand) {
+      calls.push(offHand ? 'shield up' : 'use')
+      if (offHand || bot.heldItem?.name !== 'oak_boat') return
+      const at = looks.at(-1)
+      if (wanderings-- > 0) enderman.position = enderman.position.offset(0, 0, 2) // off it goes, just then
+      // As in the game: a boat overlapping the enderman is refused; one up
+      // against it (within 0.2) picks it up.
+      const apart = Math.max(Math.abs(at.x - enderman.position.x), Math.abs(at.z - enderman.position.z))
+      if (apart < 0.9875) return
+      const boat = { id: nextId++, name: 'oak_boat', position: new Vec3(at.x, 64, at.z), isValid: true }
+      boatsLeft--
+      bot.entities[boat.id] = boat
+      if (apart < 1.1875) enderman.vehicle = boat
+      setTimeout(() => bot.emit('entitySpawn', boat), 5)
+    },
+    deactivateItem () { calls.push('shield down') },
+    setControlState () {},
+    attack (e) {
+      if (e.name === 'oak_boat') { e.isValid = false; delete bot.entities[e.id]; boatsLeft++ } // broken: back in the inventory
+    },
+    collectBlock: { collect: async () => {} }
+  })
+  let following = null
+  // An angry one comes at us.
+  const world = setInterval(() => {
+    if (following) {
+      const way = enderman.position.minus(bot.entity.position)
+      const d = Math.hypot(way.x, way.z)
+      if (d > Math.sqrt(following.rangeSq)) bot.entity.position = bot.entity.position.offset(way.x / d * 0.5, 0, way.z / d * 0.5)
+    }
+    if (angry && !enderman.vehicle) {
+      const way = bot.entity.position.minus(enderman.position)
+      const d = Math.hypot(way.x, way.z)
+      if (d > 1.5) enderman.position = enderman.position.offset(way.x / d * 0.3, 0, way.z / d * 0.3)
+    }
+    bot.emit('physicsTick')
+  }, 5)
+  bot.stop = () => clearInterval(world)
+  return { bot, enderman, looks, calls }
+}
+
+const EYES_ABOVE = 2.55
+
+test('a calm enderman: walks up to it and puts the boat down right beside it (not on it: refused), never meeting its eyes', async () => {
+  const { bot, enderman, looks } = underBot({ away: 8 })
+  try {
+    const { caught, boat } = await boatBeside(bot, enderman)
+    assert.equal(caught, true)
+    assert.equal(enderman.vehicle, boat)
+    assert.ok(looks.every((p) => p.y < enderman.position.y + EYES_ABOVE - 1), 'looked at its feet, not its eyes')
+  } finally {
+    bot.stop()
+  }
+})
+
+test("it wanders off just as the boat goes down: picks the boat back up and tries again", async () => {
+  const { bot, enderman } = underBot({ away: 8, wanders: 1 })
+  try {
+    const { caught } = await boatBeside(bot, enderman)
+    assert.equal(caught, true, 'got it the second time')
+  } finally {
+    bot.stop()
+  }
+})
+
+test('an angry one: shield up until it is close, then the boat goes down beside it', async () => {
+  const { bot, enderman, calls } = underBot({ away: 10, angry: true })
+  try {
+    const { caught } = await boatBeside(bot, enderman)
+    assert.equal(caught, true)
+    assert.equal(calls[0], 'shield up', 'shield up while it comes')
+  } finally {
+    bot.stop()
+  }
+})
+
+test("can't get close to it: no boat wasted, and it says so (the shield fight is next)", async () => {
+  const { bot, enderman, calls } = underBot({ away: 12, reachable: false })
+  const said = []
+  try {
+    const { caught, boat } = await boatBeside(bot, enderman, { log: (m) => said.push(m) })
+    assert.equal(caught, false)
+    assert.equal(boat, null)
+    assert.ok(!calls.includes('use'), 'no boat put down out of reach')
+    assert.match(said.join(' '), /Couldn't get close enough/)
+  } finally {
+    bot.stop()
+  }
+})
+
+test("the boat goes just beside it, along one axis: square to us first (on our side it would touch us, and be refused)", async () => {
+  const { besideSpot } = await import('../src/nether/pearls.js')
+  // We're 2 blocks from it along x: as close as we walk up.
+  const bot = { entity: { position: new Vec3(6.5, 64, 0.5) }, blockAt: flatGround() }
+  const at = besideSpot(bot, { position: new Vec3(8.5, 64, 0.5) })
+  assert.ok(Math.abs(at.x - 8.5) < 1e-9 && Math.abs(Math.abs(at.z - 0.5) - 1.09) < 1e-9, `to one side of it: ${at}`)
+  assert.equal(at.y, 64)
+  // Both sides square to us blocked: the far side (the near one would touch us).
+  const walled = { entity: { position: new Vec3(6.5, 64, 0.5) }, blockAt: flatGround({ '8,64,1': 'stone', '8,64,-1': 'stone' }) }
+  const far = besideSpot(walled, { position: new Vec3(8.5, 64, 0.5) })
+  assert.ok(Math.abs(far.x - 9.59) < 1e-9, `beyond it: ${far}`)
+  // Every side out of reach or blocked: none.
+  assert.equal(besideSpot({ entity: { position: new Vec3(0.5, 64, 0.5) }, blockAt: flatGround() }, { position: new Vec3(8.5, 64, 0.5) }), null)
+})
+
+test('it walks off while we come up to it: we follow it, and still get the boat beside it', async () => {
+  const { bot, enderman } = underBot({ away: 8 })
+  const wander = setInterval(() => { enderman.position = enderman.position.offset(0.05, 0, 0) }, 5)
+  setTimeout(() => clearInterval(wander), 150) // walks off a few blocks, then stands about
+  try {
+    const { caught } = await boatBeside(bot, enderman)
+    assert.equal(caught, true)
+  } finally {
+    clearInterval(wander)
+    bot.stop()
+  }
 })

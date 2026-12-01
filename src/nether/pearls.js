@@ -3,12 +3,22 @@
 // Endermen are neutral: one turns on us when we look it in the eyes, or hit
 // it. In Java they don't teleport away from a sword (only from arrows, water,
 // and being stared at from closer than 4 blocks), so they can be fought, but
-// they're fast and hit hard. The trick: put a boat on the ground between us
-// and one, then look it in the eyes. It runs at us, walks into the boat and
-// sits down in it, and there it's stuck: it can't teleport while riding, and
-// from the boat it can't reach us if we stand just outside its reach (ours is
-// longer). Hit it until it dies, then break the boat and take it back. If it
-// doesn't get in, fight it behind the shield (aiming low: never at its eyes).
+// they're fast and hit hard. So trap them in a boat first: a boat picks up
+// a mob that's right up against it, and once it's sitting
+// in it, it's stuck: it can't teleport while riding, and from the boat it
+// can't reach us if we stand just outside its reach (ours is longer). Hit it
+// until it dies, then break the boat and take it back.
+//
+//   a calm one       walk up to about 3 blocks (it doesn't mind, as long as
+//                    we don't meet its eyes), and once it stands still put
+//                    the boat down right beside it (not on it: the server
+//                    won't put a boat down on a mob)
+//   an angry one     shield up until it's next to us, then the boat beside it
+//   neither worked   the old lure: a boat on the ground between us, then look
+//                    it in the eyes so it runs at us (it gets in, or walks
+//                    over it: endermen step up a full block)
+//   no luck at all   fight it behind the shield, aiming low (never its eyes)
+//
 // An enderman drops a pearl half the time.
 
 import pathfinderPkg from 'mineflayer-pathfinder'
@@ -34,6 +44,19 @@ const STARE_FROM = 5.5 // look it in the eyes from here (closer than 4, it telep
 const TOO_CLOSE_TO_STARE = 4.5
 const BOAT_AHEAD = 2 // the boat goes this far from us, toward it
 const STARE_MS = 4000
+const BESIDE_TRIES = 3
+// A boat (1.375 across) and an enderman (0.6) overlap with their middles
+// under 0.99 apart along an axis, and the boat picks it up out to 1.19.
+const NEXT_TO = 1.09
+const BOAT_HALF = 0.6875 // half a boat's width
+const PLACE_REACH = 4.4 // our eyes to where it goes down (the server allows 4.5)
+const BESIDE_FROM = 3 // walk up to this far from a calm one...
+const BESIDE_REACH = 4.3 // ...to put the boat down beside it (a boat goes down within 4.5 of our eyes)
+const CLOSE_ENOUGH = 2.8 // an angry one: let it come this close first
+const COME_MS = 8000
+const FOLLOW_MS = 15_000
+const CATCH_MS = 1000 // it's in the boat within a tick or two
+const EYE_HEIGHT = 1.62
 const TRAP_WAIT_MS = 8000 // for it to come and get in the boat
 const BOATED_FIGHT_MS = 40_000
 const SKIP_MS = 60_000 // one we couldn't get at: leave it this long
@@ -129,8 +152,14 @@ export async function hunt (bot, enderman, { signal, log = () => {} } = {}) {
       log('An enderman stuck in a boat: going for it')
       boat = enderman.vehicle
       await fightBoated(bot, enderman, boat, signal, log)
-    } else if (bot.inventory.items().some(isBoatItem) && !isThreat(bot, enderman)) {
-      boat = await boatTrap(bot, enderman, { signal, log })
+    } else if (bot.inventory.items().some(isBoatItem)) {
+      const trap = await boatBeside(bot, enderman, { signal, log })
+      boat = trap.boat
+      if (trap.caught) {
+        await fightBoated(bot, enderman, boat, signal, log)
+      } else if (enderman.isValid && !isThreat(bot, enderman) && bot.inventory.items().some(isBoatItem)) {
+        boat = await boatTrap(bot, enderman, { signal, log }) ?? boat
+      }
     }
     if (enderman.isValid) {
       log('Fighting the enderman behind my shield')
@@ -142,6 +171,137 @@ export async function hunt (bot, enderman, { signal, log = () => {} } = {}) {
   if (!enderman.isValid) await pickUpDrops(bot, enderman.position, { signal, radius: 6 })
   if (boat?.isValid) await takeBoatBack(bot, boat, { signal })
 }
+
+/**
+ * Put the boat down right beside it, close enough to pick it up. A calm one
+ * we walk up to; an angry one we let come to us, behind the shield. A few tries (it wanders, and a boat that misses we pick up again,
+ * when it's calm). Resolves to { boat, caught }: the boat put down last (to
+ * take back afterwards), and whether the enderman is sitting in it.
+ */
+export async function boatBeside (bot, enderman, { signal, log = () => {}, tries = BESIDE_TRIES } = {}) {
+  let boat = null
+  for (let attempt = 1; attempt <= tries && enderman.isValid && bot.inventory.items().some(isBoatItem); attempt++) {
+    const angry = isThreat(bot, enderman)
+    if (angry) await letItCome(bot, enderman, signal)
+    else await walkUpTo(bot, enderman, signal)
+    if (!enderman.isValid) break
+    const reach = placingReach(bot, enderman)
+    if (reach > BESIDE_REACH) {
+      log(`Couldn't get close enough to put a boat beside the enderman (${reach.toFixed(1)} blocks)`)
+      continue
+    }
+    boat = await dropBoatBeside(bot, enderman, signal, log)
+    await equipWeapon(bot)
+    if (!boat) {
+      log("Couldn't put the boat down beside the enderman")
+      continue
+    }
+    await waitFor(bot, () => !enderman.isValid || enderman.vehicle === boat, CATCH_MS)
+    if (enderman.vehicle === boat && riding(enderman)) {
+      log(`Got the enderman in the boat (put it down beside ${angry ? 'an angry' : 'a calm'} one, try ${attempt})`)
+      return { boat, caught: true }
+    }
+    log(`The boat missed the enderman (try ${attempt}): it landed ${boat.position.distanceTo(enderman.position).toFixed(1)} from it`)
+    if (angry) break // no picking it back up with it at us: fight it
+    await takeBoatBack(bot, boat, { signal })
+  }
+  return { boat, caught: false }
+}
+
+// From our eyes to the ground at its feet: a boat goes down within 4.5.
+function placingReach (bot, enderman) {
+  return bot.entity.position.offset(0, EYE_HEIGHT, 0).distanceTo(new Vec3(enderman.position.x, Math.floor(enderman.position.y + 0.01), enderman.position.z))
+}
+
+// Up to BESIDE_FROM blocks from a calm one, following it as it wanders (a
+// route to where it was, it had walked on 5 blocks by the time we got
+// there). Not looking it in the eyes on the way: the pathfinder looks level,
+// well under its eyes this close.
+async function walkUpTo (bot, enderman, signal) {
+  const close = () => !enderman.isValid || horizontalDistance(bot.entity.position, enderman.position) <= BESIDE_FROM
+  if (close()) return
+  bot.pathfinder.setGoal(new goals.GoalFollow(enderman, BESIDE_FROM - 1), true)
+  try {
+    await waitFor(bot, close, FOLLOW_MS)
+  } finally {
+    bot.pathfinder.setGoal(null)
+  }
+  signal?.throwIfAborted()
+}
+
+// An angry one comes at us: shield up facing its legs until it's close
+// enough to put the boat beside (it more or less stands still to hit us).
+async function letItCome (bot, enderman, signal) {
+  const shield = holdingShield(bot)
+  if (shield) bot.activateItem(true)
+  try {
+    await waitFor(bot, () => {
+      if (enderman.isValid) bot.lookAt(enderman.position.offset(0, enderman.height * LEGS, 0), true)
+      return !enderman.isValid || horizontalDistance(bot.entity.position, enderman.position) <= CLOSE_ENOUGH
+    }, COME_MS)
+  } finally {
+    if (shield) bot.deactivateItem()
+  }
+  signal?.throwIfAborted()
+}
+
+// Put the boat down on the ground right beside it, once it stands still.
+// Resolves to the boat, or null.
+async function dropBoatBeside (bot, enderman, signal, log = () => {}) {
+  // Boat in hand first, and where it goes worked out at the last moment:
+  // there's a tenth of a block either way to get it in, and an angry one
+  // shoving at us had moved a third of a block by the time the boat landed.
+  await bot.equip(bot.inventory.items().find(isBoatItem), 'hand')
+  await standsStill(bot, enderman)
+  const fmt = (v) => `${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)}`
+  const was = enderman.position.clone()
+  const at = besideSpot(bot, enderman)
+  if (!at) { log(`No open ground beside the enderman at ${fmt(enderman.position)}`); return null }
+  const boat = await useBoat(bot, at, signal)
+  log(`Boat aimed at ${fmt(at)}, the enderman at ${fmt(was)} (then ${fmt(enderman.position)}): ${boat ? `landed at ${fmt(boat.position)}` : 'none appeared'}`)
+  return boat
+}
+
+/**
+ * Where the boat's middle goes: NEXT_TO from the enderman's middle along one
+ * axis (boxes go by axes). Closer and the boat would overlap it, and the
+ * server refuses a boat put down on a mob; a bit further and the boat doesn't
+ * reach it (measured live: 1.0 to 1.15 caught it every time, 1.2 never). It
+ * mustn't touch us either (the same check), so the sides square to us come
+ * first; and it has to be on open ground within reach. Or null.
+ */
+export function besideSpot (bot, enderman) {
+  const e = enderman.position
+  const me = bot.entity.position
+  const toUs = me.minus(e)
+  const facing = (side) => Math.abs(side.x * toUs.x + side.z * toUs.z) // 0 for the sides square to us
+  const sides = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
+    .sort((a, b) => facing(a) - facing(b) || (a.x * toUs.x + a.z * toUs.z) - (b.x * toUs.x + b.z * toUs.z))
+  for (const side of sides) {
+    const at = new Vec3(e.x + side.x * NEXT_TO, Math.floor(e.y + 0.01), e.z + side.z * NEXT_TO)
+    const cell = at.floored()
+    const open = [0, 1].every((up) => bot.blockAt(cell.offset(0, up, 0))?.boundingBox === 'empty' && !/lava|fire/.test(bot.blockAt(cell.offset(0, up, 0))?.name))
+    if (!open || bot.blockAt(cell.offset(0, -1, 0))?.boundingBox !== 'block') continue
+    const touchesUs = Math.abs(at.x - me.x) < BOAT_HALF + 0.3 + 0.05 && Math.abs(at.z - me.z) < BOAT_HALF + 0.3 + 0.05
+    const reach = me.offset(0, EYE_HEIGHT, 0).distanceTo(at)
+    if (!touchesUs && reach <= PLACE_REACH) return at
+  }
+  return null
+}
+
+// Until it has stood still for a few ticks (or a couple of seconds).
+async function standsStill (bot, enderman, { ticks = 3, timeoutMs = 2500 } = {}) {
+  let last = enderman.position.clone()
+  let still = 0
+  await waitFor(bot, () => {
+    if (!enderman.isValid) return true
+    still = enderman.position.distanceTo(last) < 0.01 ? still + 1 : 0
+    last = enderman.position.clone()
+    return still >= ticks
+  }, timeoutMs)
+}
+
+const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 
 /**
  * Lure an enderman into a boat and kill it there. Resolves to the boat we
@@ -236,17 +396,22 @@ export function strayBoat (bot) {
 async function placeBoat (bot, enderman, signal) {
   const cell = boatSpot(bot, bot.entity.position, enderman.position)
   if (!cell) return null
-  await bot.equip(bot.inventory.items().find(isBoatItem), 'hand')
-  // (Boats are placed with a plain right click at the ground: the server
-  // traces our line of sight to the spot. mineflayer's placeEntity doesn't
-  // know 1.21's boat names, oak_boat and so on.)
+  return useBoat(bot, cell.offset(0.5, 0, 0.5), signal)
+}
+
+// Put a boat down on the ground at `at` (a point on a block's top). Resolves
+// to the boat, or null. (Boats are placed with a plain right click at the
+// ground: the server traces our line of sight to the spot, through any mob.
+// mineflayer's placeEntity doesn't know 1.21's boat names, oak_boat and so on.)
+async function useBoat (bot, at, signal) {
+  if (!isBoatItem(bot.heldItem ?? { name: '' })) await bot.equip(bot.inventory.items().find(isBoatItem), 'hand')
   const spawned = new Promise((resolve) => {
-    const near = (e) => isBoat(e) && e.position.distanceTo(cell.offset(0.5, 0, 0.5)) < 2.5
+    const near = (e) => isBoat(e) && e.position.distanceTo(at) < 2.5
     const onSpawn = (e) => { if (near(e)) { clearTimeout(timer); bot.off('entitySpawn', onSpawn); resolve(e) } }
     const timer = setTimeout(() => { bot.off('entitySpawn', onSpawn); resolve(Object.values(bot.entities).find(near) ?? null) }, 3000)
     bot.on('entitySpawn', onSpawn)
   })
-  await bot.lookAt(cell.offset(0.5, 0, 0.5), true)
+  await bot.lookAt(at, true)
   bot.activateItem()
   bot.deactivateItem()
   signal?.throwIfAborted()

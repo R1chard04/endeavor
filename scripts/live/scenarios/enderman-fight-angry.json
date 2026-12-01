@@ -1,0 +1,44 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "An angry enderman and no boat: Endeavor fights it behind its shield (aiming low, never at its eyes) and wins",
+  "steps": [
+    {
+      "console": "gamerule mobGriefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:enderman 8.5 99 0.5"
+    },
+    {
+      "wait": 1,
+      "about": "a hit in the same tick it's summoned doesn't anger a mob"
+    },
+    {
+      "console": "execute in minecraft:the_nether positioned 8.5 99 0.5 run damage @e[type=minecraft:enderman,distance=..4,limit=1] 1 minecraft:player_attack by Endeavor"
+    },
+    {
+      "trace": 40,
+      "every": 5
+    },
+    {
+      "check": "killed it",
+      "console": "execute in minecraft:the_nether if entity @e[type=minecraft:enderman,x=0,y=99,z=0,distance=..40]",
+      "expect": "Test failed"
+    },
+    {
+      "check": "alive and well",
+      "health": 8
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "fought it",
+      "inLog": "fight enderman"
+    }
+  ]
+}

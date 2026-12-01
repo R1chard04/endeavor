@@ -1,0 +1,62 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "An enderman already after Endeavor, 10 blocks off: shield up while it comes, then the boat goes down beside it (or, if it misses, a fight behind the shield); either way it dies, and the boat comes back",
+  "steps": [
+    {
+      "console": "gamerule mobGriefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "give Endeavor minecraft:oak_boat"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:enderman 10.5 99 0.5"
+    },
+    {
+      "wait": 1,
+      "about": "a hit in the same tick it's summoned doesn't anger a mob"
+    },
+    {
+      "console": "execute in minecraft:the_nether positioned 10.5 99 0.5 run damage @e[type=minecraft:enderman,distance=..4,limit=1] 1 minecraft:player_attack by Endeavor"
+    },
+    {
+      "wait": 2,
+      "about": "until it has turned on Endeavor"
+    },
+    {
+      "chat": "!pearls 1"
+    },
+    {
+      "trace": 45,
+      "every": 5
+    },
+    {
+      "check": "dealt with it",
+      "console": "execute in minecraft:the_nether if entity @e[type=minecraft:enderman,x=0,y=99,z=0,distance=..40]",
+      "expect": "Test failed"
+    },
+    {
+      "check": "in the boat, or else behind the shield",
+      "inLog": "Got the enderman in the boat|Fighting the enderman behind my shield"
+    },
+    {
+      "check": "alive and well",
+      "health": 10
+    },
+    {
+      "check": "took its boat back",
+      "chat": "!inv",
+      "expect": "Oak Boat"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!stop"
+    }
+  ]
+}

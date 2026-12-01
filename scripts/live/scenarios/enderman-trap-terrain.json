@@ -1,0 +1,81 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "A calm enderman up a step, behind warped stems, with roots and fungi about: Endeavor still gets the boat under it",
+  "steps": [
+    {
+      "console": "gamerule mobGriefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 6 99 -2 8 99 0 minecraft:warped_nylium"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 4 99 -3 4 101 -3 minecraft:warped_stem"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 3 99 1 3 102 1 minecraft:warped_stem"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 2 99 -1 minecraft:warped_roots"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 5 99 2 minecraft:warped_roots"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 3 99 -2 minecraft:warped_fungus"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 6 100 -2 minecraft:nether_sprouts"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 1 99 2 minecraft:twisting_vines"
+    },
+    {
+      "console": "give Endeavor minecraft:oak_boat"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:enderman 7.5 100 -0.5"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "chat": "!pearls 1"
+    },
+    {
+      "trace": 60,
+      "every": 5,
+      "untilLog": "Boat fight over|didn't get in|I died"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "check": "got it in the boat",
+      "inLog": "Got the enderman in the boat"
+    },
+    {
+      "check": "killed it there",
+      "inLog": "Boat fight over after .*: killed it"
+    },
+    {
+      "check": "untouched (it never reached us)",
+      "health": 18
+    },
+    {
+      "check": "took its boat back",
+      "chat": "!inv",
+      "expect": "Oak Boat"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!stop"
+    }
+  ]
+}
