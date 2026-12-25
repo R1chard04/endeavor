@@ -1,6 +1,8 @@
 // Fixes for problems in the libraries the bot is built on.
 
 import Move from 'mineflayer-pathfinder/lib/move.js'
+import { createRequire } from 'node:module'
+import { Vec3 } from 'vec3'
 import { waitFor } from './util.js'
 
 /**
@@ -63,7 +65,9 @@ export function fixPathfinderStop (bot) {
   bot.on('path_stop', () => { goal = null })
   const stop = pathfinder.stop
   pathfinder.stop = () => {
-    if (goal || pathfinder.isMoving() || pathfinder.isMining() || pathfinder.isBuilding()) stop()
+    if (!goal && !pathfinder.isMoving() && !pathfinder.isMining() && !pathfinder.isBuilding()) return
+    stop()
+    if (!pathfinder.isMoving()) pathfinder.setGoal(null) // still planning: there's no next step to wait for
   }
 }
 
@@ -119,3 +123,148 @@ export function landingSpot (bot) {
   }
   return null
 }
+
+/**
+ * mineflayer's findBlocks skips parts of the world that don't have the block,
+ * except that it can't tell for a part that's all one block (open air, solid
+ * netherrack): those it goes through block by block, thousands of blocks
+ * each. In the Nether that held up everything, the shield included, for
+ * seconds at a time (seen live: 3 to 4 seconds each time it went back to
+ * looking for a warped forest). Same search, same answers, but only through
+ * parts that have the block. Searches with a function or extra checks still
+ * go to mineflayer's.
+ */
+export function fixBlockSearch (bot) {
+  const findBlocks = bot.findBlocks
+  bot.findBlocks = (options) => {
+    const types = [options.matching].flat()
+    if (options.useExtraInfo || !types.every((t) => Number.isInteger(t) && bot.registry.blocks[t])) return findBlocks(options)
+    const states = new Set()
+    for (const type of types) {
+      const { minStateId, maxStateId } = bot.registry.blocks[type]
+      for (let id = minStateId; id <= maxStateId; id++) states.add(id)
+    }
+    const from = (options.point ?? bot.entity.position).floored()
+    const maxDistance = options.maxDistance ?? 16
+    const count = options.count ?? 1
+    let found = []
+    for (const { section, corner, atLeast } of sectionsWith(bot, states, from, maxDistance)) {
+      if (found.length >= count) {
+        found = nearest(found, count)
+        if (found[count - 1].distance <= atLeast) break // nothing further on is closer
+      }
+      for (let i = 0; i < 4096; i++) {
+        if (!states.has(section.data.get(i))) continue
+        const pos = new Vec3(corner.x + (i & 15), corner.y + (i >> 8), corner.z + ((i >> 4) & 15))
+        const distance = pos.distanceTo(from)
+        if (distance <= maxDistance) found.push({ pos, distance })
+      }
+    }
+    return nearest(found, count).map(({ pos }) => pos)
+  }
+}
+
+const nearest = (found, count) => found.sort((a, b) => a.distance - b.distance).slice(0, count)
+
+// The 16x16x16 sections within `maxDistance` that have one of these block states, nearest first.
+function sectionsWith (bot, states, from, maxDistance) {
+  const minY = bot.game.minY
+  const gap = (v, lo) => Math.max(lo - v, 0, v - (lo + 15)) // from v to the 16 blocks from lo on
+  const sections = []
+  for (let cx = (from.x - maxDistance) >> 4; cx <= (from.x + maxDistance) >> 4; cx++) {
+    for (let cz = (from.z - maxDistance) >> 4; cz <= (from.z + maxDistance) >> 4; cz++) {
+      const column = bot.world.getColumn(cx, cz)
+      if (!column) continue
+      column.sections.forEach((section, i) => {
+        if (!section?.data) return
+        const corner = { x: cx * 16, y: minY + i * 16, z: cz * 16 }
+        const atLeast = Math.hypot(gap(from.x, corner.x), gap(from.y, corner.y), gap(from.z, corner.z))
+        if (atLeast > maxDistance) return
+        const { palette, value } = section.data
+        const has = palette ? palette.some((id) => states.has(id)) : value === undefined || states.has(value)
+        if (has) sections.push({ section, corner, atLeast })
+      })
+    }
+  }
+  return sections.sort((a, b) => a.atLeast - b.atLeast)
+}
+
+/**
+ * Right up against a wall, the bot's edge works out a hair inside it (2.3 -
+ * 0.3 is 1.9999999999999998), so mineflayer's physics no longer sees the
+ * wall and walks into it. The server puts the bot back, every tick, and
+ * there it stays: seen live, 276 times in a few seconds, at the corner of a
+ * niche it had dug, with a clear route out. Allow for the rounding, as the
+ * game does (by the same 0.0000001).
+ */
+export function fixWallCollisions () {
+  const AABB = createRequire(createRequire(import.meta.url).resolve('mineflayer'))('prismarine-physics/lib/aabb.js')
+  const EPS = 1e-7
+  const overlap = (a, b, min, max) => b[max] > a[min] + EPS && b[min] < a[max] - EPS
+  // How far `other` can go along an axis before it hits `box`.
+  const along = (box, other, offset, min, max) => {
+    if (offset > 0 && other[max] <= box[min] + EPS) return Math.min(Math.max(box[min] - other[max], 0), offset)
+    if (offset < 0 && other[min] >= box[max] - EPS) return Math.max(Math.min(box[max] - other[min], 0), offset)
+    return offset
+  }
+  const axes = { X: ['minX', 'maxX'], Y: ['minY', 'maxY'], Z: ['minZ', 'maxZ'] }
+  for (const [axis, ends] of Object.entries(axes)) {
+    const others = Object.keys(axes).filter((a) => a !== axis).map((a) => axes[a])
+    AABB.prototype[`computeOffset${axis}`] = function (other, offset) {
+      return others.every((o) => overlap(this, other, ...o)) ? along(this, other, offset, ...ends) : offset
+    }
+  }
+}
+
+/**
+ * Building a bridge, the pathfinder leans out over the edge (sneaking) until
+ * our middle is over the gap, to put the next block down. Stopped just then
+ * by a fight, say, it plans the next route from the gap, and begins by
+ * putting us in the middle of the block we're "on": the open air. Seen live:
+ * a 20-block fall off a fortress. So when we're left hanging like that with
+ * no route (as when a new one is about to be planned), step back onto the
+ * block that holds us. Not while following one: that may well lead over the
+ * edge, a step down. (Pulled back then too, it couldn't get off any ledge.)
+ * (Call after loading the pathfinder: this has to run before its own step.)
+ */
+export function fixHangingOverEdge (bot) {
+  bot.prependListener('physicsTick', () => {
+    if (!bot.entity?.onGround || bot.entity.isInWater || bot.pathfinder.isMoving() || bot.pathfinder.isBuilding()) return
+    const back = stepBack(bot)
+    if (!back) return
+    bot.entity.position.x = back.x
+    bot.entity.position.z = back.z
+    bot.entity.velocity.x = 0
+    bot.entity.velocity.z = 0
+  })
+  // Stopping, the pathfinder lets go of the keys and moves us to the middle of
+  // the block we're over. Leaning out over an edge (to bridge), that's one
+  // with no floor: it fell off its bridge whenever it was stopped just then.
+  const clearControlStates = bot.clearControlStates
+  bot.clearControlStates = () => {
+    clearControlStates()
+    const back = bot.entity?.onGround && !bot.entity.isInWater && stepBack(bot)
+    if (back) Object.assign(bot.entity.position, back)
+  }
+}
+
+/** Standing with our middle over nothing: the nearest point over the block that holds us up. Else null. */
+export function stepBack (bot) {
+  const p = bot.entity.position
+  if (Math.abs(p.y - Math.round(p.y)) > 0.01) return null // on a slab, a fence...
+  const y = Math.round(p.y) - 1
+  const solid = (x, z) => bot.blockAt(new Vec3(x, y, z))?.boundingBox === 'block'
+  const [cx, cz] = [Math.floor(p.x), Math.floor(p.z)]
+  if (bot.blockAt(new Vec3(cx, y, cz))?.boundingBox !== 'empty') return null // (or not loaded)
+  let best = null
+  for (const x of new Set([p.x - 0.3, p.x, p.x + 0.3].map(Math.floor))) {
+    for (const z of new Set([p.z - 0.3, p.z, p.z + 0.3].map(Math.floor))) {
+      if (!solid(x, z)) continue
+      const to = { x: Math.max(x + INSIDE, Math.min(x + 1 - INSIDE, p.x)), z: Math.max(z + INSIDE, Math.min(z + 1 - INSIDE, p.z)) }
+      const distance = Math.hypot(to.x - p.x, to.z - p.z)
+      if (!best || distance < best.distance) best = { ...to, distance }
+    }
+  }
+  return best && { x: best.x, z: best.z }
+}
+const INSIDE = 0.05

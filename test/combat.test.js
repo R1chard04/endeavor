@@ -408,3 +408,76 @@ test('with blazes about to fire all round and none in reach, it defends a while,
     bot.stopWalking()
   }
 })
+
+// The pathfinder digs or builds its way to a mob, and leaves the pickaxe or
+// the block in the bot's hand.
+function giveSword (bot, holding) {
+  const items = [{ name: 'iron_sword' }, { name: 'iron_pickaxe' }, { name: 'cobblestone', count: 32 }]
+  bot.inventory.items = () => items
+  bot.heldItem = items.find((i) => i.name === holding)
+  bot.equip = async (item) => { bot.heldItem = item }
+  bot.hitWith = []
+}
+
+test('every hit on a blaze is with the sword, even when getting there put something else in its hand', async () => {
+  const blaze = blazeAt(1, 7)
+  const bot = blazeBot({ blazes: [blaze] })
+  giveSword(bot, 'iron_sword')
+  const setGoal = bot.pathfinder.setGoal
+  bot.pathfinder.setGoal = (goal) => { setGoal(goal); if (goal) bot.heldItem = { name: 'cobblestone' } } // bridging
+  bot.attack = (mob) => {
+    bot.hitWith.push(bot.heldItem.name)
+    if (bot.hitWith.length === 2) bot.heldItem = { name: 'iron_pickaxe' } // digging, in between
+    if (bot.hitWith.length >= 4) { mob.isValid = false; delete bot.entities[0] }
+  }
+  try {
+    await attack(bot, blaze, { ...FAST, giveUpAfterMs: 3000 })
+    assert.deepEqual(bot.hitWith, Array(4).fill('iron_sword'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('a sword only just in hand charges up before the first swing (or it hardly hurts)', async () => {
+  const blaze = blazeAt(1, 2, 64)
+  const bot = blazeBot({ blazes: [blaze] })
+  giveSword(bot, 'cobblestone')
+  const started = Date.now()
+  let firstHit = null
+  bot.attack = (mob) => { firstHit ??= Date.now() - started; mob.isValid = false; delete bot.entities[0] }
+  try {
+    await attack(bot, blaze, { ...FAST, swingEveryMs: 200, giveUpAfterMs: 3000 })
+    assert.ok(firstHit >= 190, `waited: ${firstHit}ms`)
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('mobs on the ground too: digging toward one, it stops and takes the sword out once in reach', async () => {
+  const bot = fakeBot()
+  giveSword(bot, 'iron_pickaxe')
+  let digging = true
+  bot.pathfinder.isMining = () => digging
+  bot.pathfinder.setGoal = (goal) => { if (!goal) digging = false }
+  const mob = mobAt(2, 'zombie')
+  bot.attack = (m) => { bot.hitWith.push(bot.heldItem.name); if (bot.hitWith.length >= 2) m.isValid = false }
+  await attack(bot, mob, { ...FAST, giveUpAfterMs: 1000 })
+  assert.deepEqual(bot.hitWith, ['iron_sword', 'iron_sword'])
+})
+
+test("a blaze it has killed is done with at once, not hit again while it falls over, and it doesn't stand about after", async () => {
+  const HEALTH = registry.entitiesByName.blaze.metadataKeys.indexOf('health')
+  const blaze = blazeAt(1, 2, 64)
+  blaze.metadata[HEALTH] = 20
+  const bot = blazeBot({ blazes: [blaze] })
+  let hits = 0
+  let killedAt = null
+  bot.attack = () => { if (++hits === 3) { blaze.metadata[HEALTH] = 0; killedAt = Date.now() } } // still in the world (isValid) for a second
+  try {
+    assert.equal(await attack(bot, blaze, { ...FAST, giveUpAfterMs: 5000 }), true, 'counts as killed')
+    assert.equal(hits, 3)
+    assert.ok(Date.now() - killedAt < 1000, `ready for the next thing after ${Date.now() - killedAt}ms`)
+  } finally {
+    bot.stopWalking()
+  }
+})

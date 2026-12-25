@@ -1,0 +1,13 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A baby zombified piglin that has turned on Endeavor: it fights back (babies of the other kind of piglin never attack, and it used to think the same of these)",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run summon minecraft:zombified_piglin 5.5 99 0.5 {IsBaby:1b}" },
+    { "wait": 1 },
+    { "console": "execute in minecraft:the_nether positioned 5.5 99 0.5 run damage @e[type=minecraft:zombified_piglin,distance=..6,limit=1] 1 minecraft:player_attack by Endeavor" },
+    { "trace": 25, "every": 5, "untilLog": "zombified_piglin died|I died" },
+    { "check": "fought back, and won", "inLog": "fight: zombified_piglin died" },
+    { "check": "alive and well", "health": 10 },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

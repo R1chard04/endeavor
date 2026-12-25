@@ -1,0 +1,21 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Down off a ledge with a lava pool at its foot, then round two more pools: it comes down clear of the first one, and never touches lava",
+  "steps": [
+    { "console": "gamemode creative Tester" },
+    { "console": "execute in minecraft:the_nether run fill -12 97 -14 12 97 12 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill -12 99 -14 12 101 -8 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill -5 98 -6 6 98 -4 minecraft:lava" },
+    { "console": "execute in minecraft:the_nether run fill -2 98 0 12 98 1 minecraft:lava" },
+    { "console": "execute in minecraft:the_nether run fill -12 98 4 4 98 5 minecraft:lava" },
+    { "console": "execute in minecraft:the_nether run tp Tester 0.5 99 10.5" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 102 -10.5" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "chat": "!come" },
+    { "trace": 45, "every": 3, "untilLog": "Done: come|couldn't finish|I died" },
+    { "check": "got there", "near": [0.5, 99, 10.5], "within": 4 },
+    { "check": "never in lava", "notInLog": "accident: got into lava" },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

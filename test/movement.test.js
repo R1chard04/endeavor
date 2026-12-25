@@ -227,3 +227,53 @@ test('drops: up to 6 when healthy, costing extra past 3; just 3 when hurt', asyn
   bot.emit('health')
   assert.equal(bot.pathfinder.movements.maxDropDown, 4, 'a fall of 3, which does no harm')
 })
+
+// Rock up to y = 63 (stand at 64), with lava where `lava(pos)` says.
+const rockWithLava = (lava, top = () => 63) => (pos) => (lava(pos) ? 'lava' : pos.y <= top(pos) ? 'netherrack' : 'air')
+
+test('never cuts a corner past lava: our sides would go through it', () => {
+  const movements = createMovements(fakeBot(rockWithLava((p) => p.x === 1 && p.y === 64 && p.z === 0)))
+  const moves = movements.getNeighbors(at(0, 64, 0))
+  assert.equal(movesTo(moves, 1, 64, 1).length, 0, 'the corner with the lava')
+  assert.equal(movesTo(moves, -1, 64, 1).length, 1, 'another corner is fine')
+})
+
+test('comes down off a ledge away from the lava below, not right beside it', async () => {
+  // A ledge (floor at 65) ends at x = 2; below it there is a pool from x = 4 on, where z < 3.
+  const world = rockWithLava((p) => p.x >= 4 && p.x <= 6 && p.y === 63 && p.z < 3, (p) => (p.x <= 2 ? 65 : 63))
+  const bot = plannerAt(world, new Vec3(0.5, 66, 0.5))
+  const { status, path } = await planRoute(bot, new pathfinderPkg.goals.GoalBlock(9, 64, 0))
+  assert.equal(status, 'success')
+  const down = path.find((m) => m.y < 66)
+  assert.ok(down.z >= 3, `comes down at ${down.x},${down.y},${down.z}`)
+})
+
+test('it can still cross a lava lake when there is no way round', async () => {
+  const bot = plannerAt(rockWithLava((p) => p.x >= 2 && p.x <= 6 && p.y >= 60 && p.y <= 63), new Vec3(0.5, 64, 0.5), 20)
+  const { status, path } = await planRoute(bot, new pathfinderPkg.goals.GoalBlock(9, 64, 0))
+  assert.equal(status, 'success')
+  assert.ok(blocksPlaced(path) >= 5, 'bridges it')
+  assert.ok(path.every((m) => m.y >= 64), 'over it, not through')
+})
+
+test('no diagonal step over a corner with a drop on both sides (sneaking along it, it got stuck there)', () => {
+  // Two pillars that touch at the corner only, high up.
+  const pillars = (extra = () => false) => (p) => (p.y <= 63 && ((p.x === 0 && p.z === 0) || (p.x === 1 && p.z === 1) || extra(p)) ? 'netherrack' : 'air')
+  const across = (world) => movesTo(createMovements(fakeBot(world)).getNeighbors(at(0, 64, 0)), 1, 64, 1).length
+  assert.equal(across(pillars()), 0)
+  assert.equal(across(pillars((p) => p.x === 1 && p.z === 0)), 1, 'with a block on one side it can')
+})
+
+test('digs and builds nothing while standing on floating gravel over lava (the whole sheet fell in, with the bot)', () => {
+  const world = (gravelTop) => (p) => (p.y < 60 ? 'lava' : p.y === 63 && Math.abs(p.x) < 3 ? 'gravel' : p.y === 62 && gravelTop === 'held' ? 'netherrack' : 'air')
+  const cheapestBuild = (w) => Math.min(...createMovements(fakeBot(w, [['cobblestone', 64]])).getNeighbors(at(2, 64, 0, 64)).filter((m) => m.toPlace.length > 0).map((m) => m.cost))
+  assert.ok(cheapestBuild(world('floating')) > 60, 'only if there is nothing else for it')
+  assert.ok(cheapestBuild(world('held')) < 20, 'gravel lying on rock is fine')
+})
+
+test("doesn't lean out to build with lava flowing right beside it (it caught fire)", () => {
+  // Floor up to x = 0; lava over the floor at z = 1, level with our feet.
+  const world = (lava) => (p) => (lava && p.y === 64 && p.z === 1 && p.x <= 0 ? 'lava@4' : p.y <= 63 && p.x <= 0 ? 'netherrack' : 'air')
+  const build = (lava) => movesTo(createMovements(fakeBot(world(lava), [['cobblestone', 64]])).getNeighbors(at(0, 64, 0, 64)), 1, 64, 0).find((m) => m.toPlace.length > 0).cost
+  assert.ok(build(true) - build(false) >= 60)
+})

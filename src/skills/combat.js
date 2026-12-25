@@ -4,7 +4,7 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 import { sleep } from '../util.js'
 import { reachableInWater } from './swimming.js'
-import { alwaysHostile, isThreat, isNeutral, worthChasing, bystandersNear, blazeCharging } from './mobs.js'
+import { alwaysHostile, isThreat, isNeutral, isDying, isGone, worthChasing, bystandersNear, blazeCharging } from './mobs.js'
 
 const { goals } = pathfinderPkg
 
@@ -25,15 +25,20 @@ const NO_ROUTE_MS = 5000 // give up once the pathfinder has found no way to the 
 export const CREEPER_DANGER = 7 // blocks
 const SAFE_FROM_BLAST = 9 // blocks
 
-// A swing at this share of full strength doesn't sweep (it does a bit less damage).
-const NO_SWEEP = 0.8
+// A sword sweeps from about 0.85 of a full recharge. Swing well before that
+// (it does a bit less damage)...
+const NO_SWEEP = 0.65
+const MAY_SWEEP = 0.8 // ...and not any more from here on
 // Fliers (blazes) hover and shoot: fought their own way (fightFliers).
 export const FLIERS = new Set(['blaze'])
 // Fight every flier this close: blazes shoot from up to 48 blocks, and
 // ones that see us hang back where they are (16 left some shooting at us
 // from 20 blocks while the bot thought the fight was over).
 export const FLIER_RANGE = 32
-const QUIET_MS = 3000 // ...until none has been about for this long
+// ...until none has been about for this long. (Not longer: the job picks up
+// the drops. It used to stand there for 3 seconds after every last kill.)
+const QUIET_MS = 300
+const DRAW_WITHIN = 5 // blocks: have the weapon back in hand by the time a mob is this close
 const EYE_HEIGHT = 1.62
 const FLIER_REACH = 2.9 // eyes to the nearest bit of it (a player's reach is 3)
 export const FLIER_HEIGHT = 3 // feet above ours: higher than this we can't reach one, even right under it
@@ -69,11 +74,18 @@ export function nearestHostile (bot, range, skip = () => false) {
     e.position.distanceTo(bot.entity.position) <= range && !skip(e))
 }
 
+/** Hold our best weapon. Resolves to true if it wasn't in hand yet. */
 export async function equipWeapon (bot) {
   const items = bot.inventory.items()
   const best = WEAPONS.map((name) => items.find((i) => i.name === name)).find(Boolean)
-  if (best && bot.heldItem?.name !== best.name) await bot.equip(best, 'hand')
+  if (!best || bot.heldItem?.name === best.name) return false
+  await bot.equip(best, 'hand')
+  return true
 }
+
+// Digging or building its way to a mob, the pathfinder takes a pickaxe or a
+// block in hand, and leaves it there. (Leave it to it until it's done.)
+const handsBusy = (bot) => Boolean(bot.pathfinder.isMining?.() || bot.pathfinder.isBuilding?.())
 
 /**
  * Chase an entity and hit it until it's gone (dead or despawned).
@@ -92,13 +104,19 @@ export async function attack (bot, entity, {
   if (!reachableInWater(bot, entity)) return false
   // Never start a fight with a mob that leaves us alone, unless asked to.
   if (isNeutral(entity) && !isThreat(bot, entity) && !provoke) return false
-  await equipWeapon(bot)
-  if (FLIERS.has(entity.name)) return fightFliers(bot, entity, { signal, giveUpAfterMs: Math.max(giveUpAfterMs, 60_000), swingEveryMs, tickMs })
+  let lastSwing = 0
+  // Whatever we got there with is still in our hand: have the weapon out
+  // before every swing. (It fought blazes with its pickaxe, and with
+  // cobblestone.) A weapon only just in hand has to charge up first.
+  const draw = async () => { if (await equipWeapon(bot)) lastSwing = Date.now() }
+  await draw()
+  if (FLIERS.has(entity.name)) return fightFliers(bot, entity, { signal, giveUpAfterMs: Math.max(giveUpAfterMs, 60_000), swingEveryMs, tickMs, lastSwing })
   // "Can't get there" has to come from the pathfinder, not from how fast
   // we're closing in: a slow approach (shield raised, a skeleton backing off)
   // looks just like a dead end otherwise.
   let noRouteSince = null
   const onPath = ({ status }) => {
+    if (status === 'partial') return // still working it out
     if (status === 'noPath' || status === 'timeout') noRouteSince ??= Date.now()
     else noRouteSince = null
   }
@@ -110,8 +128,13 @@ export async function attack (bot, entity, {
   const useShield = holdingShield(bot)
   const archer = ARCHERS.has(entity.name)
   const tick = Math.min(tickMs, swingEveryMs)
-  let lastSwing = 0
   let shieldUp = false
+  let chasing = true
+  const chase = (on) => {
+    if (on === chasing) return
+    chasing = on
+    bot.pathfinder.setGoal(on ? new goals.GoalFollow(entity, 1.5) : null, on)
+  }
   const raise = (up) => {
     if (up === shieldUp) return
     if (up) bot.activateItem(true)
@@ -120,17 +143,24 @@ export async function attack (bot, entity, {
   }
   const started = Date.now()
   try {
-    while (entity.isValid && Date.now() - started < giveUpAfterMs) {
+    while (!isGone(bot, entity) && Date.now() - started < giveUpAfterMs) {
       signal?.throwIfAborted()
       const distance = bot.entity.position.distanceTo(entity.position)
       const aim = entity.position.offset(0, entity.height * aimAt(entity), 0)
       // With a mob we mustn't hit right by it, swing a little short of full
       // strength: a full-strength sword hit sweeps onto it too.
-      const wait = bystandersNear(bot, entity).length > 0 ? swingEveryMs * NO_SWEEP : swingEveryMs
+      const gently = bystandersNear(bot, entity).length > 0
+      const wait = gently ? swingEveryMs * NO_SWEEP : swingEveryMs
+      // In reach, stop digging or building to get closer: the weapon comes out.
+      if (distance > REACH) chase(true)
+      else if (handsBusy(bot)) chase(false)
+      if (distance <= DRAW_WITHIN && !handsBusy(bot)) await draw()
       if (distance <= REACH && Date.now() - lastSwing >= wait) {
         raise(false) // can't swing with the shield up
         await bot.lookAt(aim, true)
-        bot.attack(entity)
+        // Fully charged already (the first swing always is)? Swing at the air: that starts it over.
+        if (gently && Date.now() - lastSwing >= swingEveryMs * MAY_SWEEP) bot.swingArm('right')
+        else bot.attack(entity)
         lastSwing = Date.now()
       } else if (distance <= REACH) {
         // Waiting for the sword to recharge: block, facing it.
@@ -151,7 +181,7 @@ export async function attack (bot, entity, {
     bot.removeListener('path_update', onPath)
     bot.pathfinder.setGoal(null)
   }
-  return !entity.isValid
+  return isGone(bot, entity)
 }
 
 // How far up a mob to aim. Not an enderman's eyes: meeting them up close makes it teleport away.
@@ -242,7 +272,8 @@ export async function escapeCreeper (bot, creeper, { signal } = {}) {
  * low (the reflexes then take cover and heal). Resolves to true if `first` is dead.
  */
 export async function fightFliers (bot, first, {
-  signal, giveUpAfterMs = 60_000, swingEveryMs = SWING_EVERY_MS, tickMs = TICK_MS, noRouteMs = NO_ROUTE_MS
+  signal, giveUpAfterMs = 60_000, swingEveryMs = SWING_EVERY_MS, tickMs = TICK_MS, noRouteMs = NO_ROUTE_MS,
+  lastSwing = 0 // (or when the weapon came to hand)
 } = {}) {
   bot.pathfinder.setGoal(null)
   const useShield = holdingShield(bot)
@@ -257,7 +288,7 @@ export async function fightFliers (bot, first, {
   let following = null
   const noRoute = new Map()
   const onPath = ({ status }) => {
-    if (!following) return
+    if (!following || status === 'partial') return
     if (status === 'noPath' || status === 'timeout') { if (!noRoute.has(following.id)) noRoute.set(following.id, Date.now()) } else noRoute.delete(following.id)
   }
   const follow = (mob) => {
@@ -269,7 +300,7 @@ export async function fightFliers (bot, first, {
     !(noRoute.has(mob.id) && Date.now() - noRoute.get(mob.id) > noRouteMs)
   bot.on('path_update', onPath)
   const started = Date.now()
-  let lastSwing = 0
+  const draw = async () => { if (await equipWeapon(bot)) lastSwing = Date.now() } // (as in attack)
   let quietSince = null
   let target = null
   // Progress: a swing, a shot blocked, or getting closer. Without any for a
@@ -329,6 +360,7 @@ export async function fightFliers (bot, first, {
         follow(null)
         raise(true)
         await bot.lookAt(danger.position, true)
+        await draw()
         await sleep(tickMs, signal)
         continue
       }
@@ -340,6 +372,7 @@ export async function fightFliers (bot, first, {
       if (reach <= FLIER_REACH) {
         follow(null)
         await bot.lookAt(aim, true)
+        await draw()
         if (Date.now() - lastSwing >= swingEveryMs) {
           raise(false) // can't swing with the shield up
           bot.attack(target)
@@ -349,6 +382,7 @@ export async function fightFliers (bot, first, {
         }
       } else {
         raise(true)
+        if (reach <= DRAW_WITHIN && !handsBusy(bot)) await draw()
         if (gettable(target)) {
           follow(target) // the pathfinder turns us toward it as we go, so the shield faces it
         } else {
@@ -363,7 +397,7 @@ export async function fightFliers (bot, first, {
     if (following) bot.pathfinder.setGoal(null)
     raise(false)
   }
-  return !first.isValid
+  return isGone(bot, first)
 }
 
 // A blaze that isn't the one we're after and is about to fire: the one closest to it.
@@ -403,7 +437,7 @@ export function coverAt (bot) {
 function fliersNear (bot) {
   const here = bot.entity.position
   return Object.values(bot.entities ?? {})
-    .filter((e) => FLIERS.has(e.name) && e.isValid !== false && e.position.distanceTo(here) <= FLIER_RANGE)
+    .filter((e) => FLIERS.has(e.name) && e.isValid !== false && !isDying(bot, e) && e.position.distanceTo(here) <= FLIER_RANGE)
     .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))
 }
 

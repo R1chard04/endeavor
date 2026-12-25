@@ -16,13 +16,15 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+// ENDEAVOR_LIVE_COPY=n: a separate pair of servers (own folder, ports 10n higher), to run tests side by side.
+const COPY = Number(process.env.ENDEAVOR_LIVE_COPY ?? 0)
 const WORLDS = {
-  flat: { port: 25566, properties: 'level-type=minecraft\\:flat\n' },
-  normal: { port: 25567, properties: 'level-type=minecraft\\:normal\nlevel-seed=20261121\n' }
+  flat: { port: 25566 + COPY * 10, properties: 'level-type=minecraft\\:flat\n' },
+  normal: { port: 25567 + COPY * 10, properties: 'level-type=minecraft\\:normal\nlevel-seed=20261121\n' }
 }
 
 export function serverDir (world) {
-  return join(tmpdir(), 'endeavor-live', world)
+  return join(tmpdir(), COPY ? `endeavor-live-${COPY}` : 'endeavor-live', world)
 }
 
 export function portOf (world) {

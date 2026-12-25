@@ -1,0 +1,28 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "What it does after killing a blaze: goes straight for the rod, past junk on the floor and a rod it can't get at (walled in bedrock)",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:nether_bricks" },
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "execute in minecraft:the_nether run setblock 0 99 10 minecraft:spawner{Delay:32000s,SpawnData:{entity:{id:\"minecraft:blaze\"}}}" },
+    { "console": "execute in minecraft:the_nether run fill 6 98 8 8 101 10 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill 7 99 9 7 100 9 minecraft:air" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:item 7.5 99.2 9.5 {Item:{id:\"minecraft:blaze_rod\",count:1}}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:item -8.5 99.2 6.5 {Item:{id:\"minecraft:netherrack\",count:1}}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:item -9.5 99.2 12.5 {Item:{id:\"minecraft:rotten_flesh\",count:1}}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:item 3.5 99.2 18.5 {Item:{id:\"minecraft:netherrack\",count:1}}" },
+    { "wait": 1 },
+    { "markLog": true },
+    { "chat": "!rods 3" },
+    { "wait": 9 },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze 3.5 99.5 13.5 {NoAI:1b,equipment:{mainhand:{id:\"minecraft:blaze_rod\",count:1}},drop_chances:{mainhand:2.0f},DeathLootTable:\"minecraft:empty\"}" },
+    { "trace": 40, "every": 5, "untilLog": "(picked up blaze_rod[\\s\\S]*){1}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze -4.5 99.5 12.5 {NoAI:1b,equipment:{mainhand:{id:\"minecraft:blaze_rod\",count:1}},drop_chances:{mainhand:2.0f},DeathLootTable:\"minecraft:empty\"}" },
+    { "trace": 40, "every": 5, "untilLog": "(picked up blaze_rod[\\s\\S]*){2}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze 0.5 99.5 5.5 {NoAI:1b,equipment:{mainhand:{id:\"minecraft:blaze_rod\",count:1}},drop_chances:{mainhand:2.0f},DeathLootTable:\"minecraft:empty\"}" },
+    { "trace": 40, "every": 5, "untilLog": "(picked up blaze_rod[\\s\\S]*){3}" },
+    { "check": "got all three rods", "chat": "!inv", "expect": "3 Blaze Rod" },
+    { "check": "each rod within 5 seconds of the kill", "notInLog": "picked up blaze_rod, ([5-9]|\\d\\d+)\\.\\ds" },
+    { "check": "only ever hit with the sword", "notInLog": "hit blaze with (?!iron_sword)" }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "A lava spring opens 4 blocks away, first in the open, then at the mouth of a dead-end tunnel: Endeavor walks out of its way, or builds up over it, and is never touched",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run fill -23 97 -23 23 97 23 minecraft:bedrock" },
+    { "wait": 1 },
+    { "markLog": true },
+    { "console": "execute in minecraft:the_nether run setblock 4 99 0 minecraft:lava" },
+    { "trace": 8, "every": 2 },
+    { "check": "walked out of its way", "farFrom": [4, 99, 0], "atLeast": 6 },
+    { "console": "execute in minecraft:the_nether run fill -12 99 -12 12 101 12 minecraft:air" },
+    { "console": "execute in minecraft:the_nether run fill -6 99 -2 3 104 2 minecraft:netherrack" },
+    { "console": "execute in minecraft:the_nether run fill -4 99 0 3 103 0 minecraft:air" },
+    { "wait": 2, "about": "for the first pool to be gone" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor -2.5 99 0.5" },
+    { "wait": 2 },
+    { "console": "execute in minecraft:the_nether run setblock 3 99 0 minecraft:lava" },
+    { "trace": 10, "every": 2 },
+    { "check": "never touched it", "notInLog": "accident: (got into lava|caught fire)" },
+    { "check": "unhurt", "health": 20 },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

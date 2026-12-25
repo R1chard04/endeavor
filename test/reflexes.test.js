@@ -7,6 +7,7 @@ import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
 import { Reflexes, retreatAt } from '../src/survival/reflexes.js'
 import { isHissing, shieldFrom } from '../src/skills/combat.js'
+import { leaveAlone } from '../src/skills/mobs.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -170,4 +171,31 @@ test('badly hurt by a ghast it has no way to hit back: walls itself in', () => {
   assert.notEqual(r.mostUrgent()?.name, 'take cover from ghast', 'not at full health')
   bot.health = 11
   assert.equal(r.mostUrgent().name, 'take cover from ghast')
+})
+
+test("walking away from the blazes at a spawner, it doesn't turn back to fight, but still takes cover when hurt", () => {
+  const blaze = { id: 3, name: 'blaze', type: 'hostile', position: new Vec3(4.5, 65, 0.5), height: 1.8, isValid: true, metadata: [] }
+  const bot = fakeBot({ mobs: [blaze], items: Array(12).fill('cobblestone'), offHand: 'shield' })
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent()?.name, 'fight blaze')
+  leaveAlone(bot, 'blaze', 1000)
+  assert.equal(r.mostUrgent(), null)
+  bot.health = 10
+  assert.equal(r.mostUrgent()?.name, 'take cover from blaze')
+  bot.health = 20
+  leaveAlone(bot, 'blaze', 0)
+  assert.equal(r.mostUrgent()?.name, 'fight blaze')
+})
+
+test('gets out of lava with only its side just in it (it stood there burning until it died)', () => {
+  const bot = fakeBot()
+  bot.entity.isInLava = false // our own physics only notices 0.1 blocks in
+  const blocks = bot.blockAt
+  bot.blockAt = (pos) => (pos.x === -16 && pos.y === 45 ? { name: 'lava', position: pos, boundingBox: 'empty', getProperties: () => ({ level: '6' }) } : { ...blocks(pos), name: pos.y < 45 ? 'netherrack' : 'air' })
+  bot.entity.position = new Vec3(-14.75, 45, -202.19) // our side reaches 0.05 into the next block
+  assert.equal(reflexes(bot).mostUrgent()?.name, 'escape lava')
+  bot.entity.position = new Vec3(-14.6, 45, -202.5)
+  assert.notEqual(reflexes(bot).mostUrgent()?.name, 'escape lava', 'clear of it')
+  bot.entity.position = new Vec3(-14.75, 45.5, -202.5)
+  assert.notEqual(reflexes(bot).mostUrgent()?.name, 'escape lava', 'over the top of it: it has flowed 6 blocks, so it is shallow')
 })

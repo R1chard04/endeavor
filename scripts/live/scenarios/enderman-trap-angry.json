@@ -4,7 +4,7 @@
   "about": "An enderman already after Endeavor, 10 blocks off: shield up while it comes, then the boat goes down beside it (or, if it misses, a fight behind the shield); either way it dies, and the boat comes back",
   "steps": [
     {
-      "console": "gamerule mobGriefing false"
+      "console": "gamerule mob_griefing false"
     },
     {
       "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"

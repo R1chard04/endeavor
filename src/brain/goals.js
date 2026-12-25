@@ -14,7 +14,7 @@ import { hasPortal, makePortal } from '../skills/portal.js'
 import { coverBlocks } from '../skills/cover.js'
 import { wearingGold } from '../skills/mobs.js'
 import { goToNether, goHome, loadState } from '../nether/travel.js'
-import { getBlazeRods } from '../nether/blaze.js'
+import { getBlazeRods, leaveSpawner } from '../nether/blaze.js'
 import { getEnderPearls } from '../nether/pearls.js'
 
 const TIERS = ['wooden', 'stone', 'golden', 'copper', 'iron', 'diamond', 'netherite']
@@ -91,6 +91,10 @@ export function buildGoals (bot, { gather, log, say }) {
     if (!hasBoat(bot)) throw new Error("I couldn't make a boat")
   }
   const inNether = () => bot.game.dimension === 'the_nether'
+  const leaveNether = async (signal) => {
+    await leaveSpawner(bot, opts(signal)) // (its blazes would have us fighting there for ever)
+    await goHome(bot, opts(signal))
+  }
   const netherDone = () => blazeRodsWorth(bot) >= BLAZE_RODS && pearlsWorth(bot) >= ENDER_PEARLS
   // The overworld's goals wait until we're back (a lost torch isn't worth looking for in the Nether).
   const overworld = (goal) => ({ ...goal, isDone: () => inNether() || goal.isDone() })
@@ -100,7 +104,7 @@ export function buildGoals (bot, { gather, log, say }) {
       // Nothing worth eating in the Nether (hoglins fight back): home for more.
       name: 'go home for food',
       isDone: () => !inNether() || foodSupply(bot) >= LOW_FOOD,
-      run: (signal) => goHome(bot, opts(signal))
+      run: leaveNether
     },
     {
       name: 'get through the night',
@@ -172,7 +176,7 @@ export function buildGoals (bot, { gather, log, say }) {
       (signal) => getBlazeRods(bot, BLAZE_RODS, { ...opts(signal), total: countItem(bot, 'blaze_rod') + Math.ceil(BLAZE_RODS - blazeRodsWorth(bot)) })),
     milestone(`${ENDER_PEARLS} ender pearls`, () => pearlsWorth(bot) >= ENDER_PEARLS || !inNether(),
       (signal) => getEnderPearls(bot, ENDER_PEARLS, { ...opts(signal), total: countItem(bot, 'ender_pearl') + ENDER_PEARLS - pearlsWorth(bot) })),
-    { name: 'come home from the Nether', isDone: () => !inNether(), run: (signal) => goHome(bot, opts(signal)) }
+    { name: 'come home from the Nether', isDone: () => !inNether(), run: leaveNether }
   ]
 }
 

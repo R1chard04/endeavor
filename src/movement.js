@@ -2,6 +2,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import Move from 'mineflayer-pathfinder/lib/move.js'
+import { Vec3 } from 'vec3'
 
 const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
@@ -14,6 +15,17 @@ const MAX_DROP = 7 // a fall of 6 blocks, which costs 3 health
 const SAFE_DROP = 3 // falls of up to 3 don't hurt
 const HURTING_DROP_COST = 8 // extra per block of drop past that
 const LOW_HEALTH_FOR_DROPS = 10
+// Extra cost of a step right beside lava: some steps round it are worth it,
+// but it can still cross a lava lake when that's the way.
+const BESIDE_LAVA_COST = 4
+const LAVA_AT_OUR_FEET_COST = 12 // flowing over the floor right next to us: brush it and we burn
+const LANDING_BESIDE_LAVA_COST = 25 // coming down off a ledge, we land a bit off, still moving
+const RISKY_WORK_COST = 60 // digging or building where that may well kill us: only if there's no other way at all
+const FLOATING_FLOOR_COST = 10
+const LAVA_SEA_TOP = 34 // the Nether: this low there's lava about everywhere (the sea's surface is at 31)
+const LOW_COST = 2
+const LAVA_SEEN_MS = 1000
+const DEEPEST_GRAVEL = 8
 
 /**
  * Work out the whole route to `goal` without moving. (The pathfinder's own
@@ -115,7 +127,73 @@ export function createMovements (bot) {
     for (const move of moves) if (flowingWater(movements.getBlock(move, 0, 0, 0))) move.cost += CURRENT_COST
     // A drop that hurts (more than 3) only if there's no better way.
     for (const move of moves) if (node.y - move.y > SAFE_DROP) move.cost += (node.y - move.y - SAFE_DROP) * HURTING_DROP_COST
-    return moves
+    let fromFloating = null
+    return moves.filter((move) => {
+      if (cutsLavaCorner(node, move) || overOpenCorner(node, move)) return false
+      if (besideLava(move)) move.cost += move.y < node.y ? LANDING_BESIDE_LAVA_COST : lavaRound(move) ? LAVA_AT_OUR_FEET_COST : BESIDE_LAVA_COST
+      const floating = floatingFloor(move)
+      if (floating) move.cost += FLOATING_FLOOR_COST
+      if (move.toPlace.length + move.toBreak.length > 0 && (floating || (fromFloating ??= floatingFloor(node)) || (move.toPlace.length > 0 && lavaRound(node)))) move.cost += RISKY_WORK_COST
+      if (move.y < LAVA_SEA_TOP && bot.game?.dimension === 'the_nether') move.cost += LOW_COST
+      return true
+    })
+  }
+  // Where there's lava (looked up over and over while planning, so keep it a moment).
+  let lavaSeen = new Map()
+  let lavaSeenSince = 0
+  const isLava = (x, y, z) => {
+    const key = `${x},${y},${z}`
+    let known = lavaSeen.get(key)
+    if (known === undefined) lavaSeen.set(key, known = bot.blockAt(new Vec3(x, y, z), false)?.type === lava)
+    return known
+  }
+  // Lava next to this spot: level with our feet, or level with the floor (one step off, and we're in it).
+  const besideLava = ({ x, y, z }) => {
+    if (Date.now() - lavaSeenSince > LAVA_SEEN_MS) {
+      lavaSeen = new Map()
+      lavaSeenSince = Date.now()
+    }
+    return CARDINALS.some((d) => isLava(x + d.x, y, z + d.z) || isLava(x + d.x, y - 1, z + d.z))
+  }
+  // Lava level with us, on any side or corner. To put a block down we lean
+  // out over the edge, up to 0.3 blocks and not always straight: into that.
+  const lavaRound = ({ x, y, z }) => {
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if ((dx || dz) && isLava(x + dx, y, z + dz)) return true
+    return false
+  }
+  // Standing on gravel or sand with nothing under it, and a long drop or lava
+  // below that. The Nether has whole sheets of it over the lava sea. It holds
+  // until a block next to it changes, then all of it falls: the bot put a
+  // block down there and went into the lava with the lot.
+  const floatingFloor = (node) => {
+    let down = 1
+    if (!movements.getBlock(node, 0, -1, 0).canFall) return false
+    while (down < DEEPEST_GRAVEL && movements.getBlock(node, 0, -down, 0).canFall) down++
+    for (let i = 0; i < DANGEROUS_DROP; i++) {
+      const under = movements.getBlock(node, 0, -down - i, 0)
+      if (under.type === lava) return true
+      if (under.physical) return false
+    }
+    return true
+  }
+  // A diagonal step takes our sides through both blocks at the corner. The
+  // pathfinder is happy if one of them is clear.
+  const cutsLavaCorner = (node, move) => {
+    if (node.x === move.x || node.z === move.z) return false
+    const top = Math.max(node.y, move.y) + 1
+    for (let y = Math.min(node.y, move.y); y <= top; y++) if (isLava(move.x, y, node.z) || isLava(node.x, y, move.z)) return true
+    return false
+  }
+  // A level diagonal step with nothing under either side of the corner: we
+  // sneak along drops like that (guardEdges), and sneaking you can't get
+  // across. It hung there until the pathfinder gave up on the step.
+  const overOpenCorner = (node, move) => {
+    if (node.x === move.x || node.z === move.z || node.y !== move.y) return false
+    const open = (x, z) => {
+      for (let down = 1; down < DANGEROUS_DROP; down++) if (movements.getBlock({ x, y: node.y - down, z }, 0, 0, 0).physical) return false
+      return true
+    }
+    return open(move.x, node.z) && open(node.x, move.z)
   }
   const neighborsOf = (node) => {
     // At the top of its bob a floating bot's feet are in the air above the
@@ -211,11 +289,12 @@ export function waterMoves (movements, node, existing = []) {
 }
 
 /**
- * Sneak while walking level beside a dangerous drop (4 blocks or more, or
- * lava): sneaking, you can't step off an edge. The pathfinder only sneaks
- * while it puts a block down, then walks on normally, and the bot fell off
- * its own bridges now and then. Steps down it plans are left alone (sneaking
- * would stop those too), and so is everything when it isn't on a route.
+ * Sneak beside a dangerous drop (4 blocks or more, or lava): sneaking, you
+ * can't step off an edge. The pathfinder only sneaks while it puts a block
+ * down, then walks on normally, and the bot fell off its own bridges now and
+ * then. Also while it isn't on a route: a fight or a meal can stop it half a
+ * step over the edge, still moving. Steps down on its route are left alone
+ * (sneaking would stop those too), and so is a sprint (out of lava, say).
  */
 export function guardEdges (bot) {
   let path = []
@@ -224,13 +303,15 @@ export function guardEdges (bot) {
   for (const event of ['path_reset', 'path_stop', 'goal_reached']) bot.on(event, () => { path = [] })
   bot.on('physicsTick', () => {
     if (!bot.entity) return
-    const want = bot.pathfinder.isMoving() && bot.entity.onGround && !bot.entity.isInWater && nextStepLevel(bot, path) && dropBeside(bot)
+    const onOurWay = !bot.pathfinder.isMoving() || nextStepLevel(bot, path)
+    const free = bot.entity.onGround && !bot.entity.isInWater && !bot.entity.isInLava && !bot.getControlState('sprint')
+    const want = free && onOurWay && dropBeside(bot)
     if (want && !bot.getControlState('sneak')) {
       bot.setControlState('sneak', true)
       ours = true
     } else if (!want && ours) {
-      bot.setControlState('sneak', false)
       ours = false
+      if (!bot.pathfinder.isBuilding()) bot.setControlState('sneak', false) // (leaning out to put a block down, it needs it)
     }
   })
 }
@@ -238,7 +319,8 @@ export function guardEdges (bot) {
 // The route's next step is level with us (not a step down, which sneaking would stop).
 export function nextStepLevel (bot, path) {
   const p = bot.entity.position
-  const here = path.findIndex((n) => Math.abs(n.x + 0.5 - p.x) < 0.8 && Math.abs(n.z + 0.5 - p.z) < 0.8 && Math.abs(n.y - p.y) < 1)
+  const middle = (v) => Math.floor(v) + 0.5 // (steps are either a block's corner or its middle)
+  const here = path.findIndex((n) => Math.abs(middle(n.x) - p.x) < 0.8 && Math.abs(middle(n.z) - p.z) < 0.8 && Math.abs(n.y - p.y) < 1)
   if (here < 0) return false
   const next = path[here + 1] ?? path[here]
   return Math.floor(next.y) === Math.floor(p.y + 0.01)

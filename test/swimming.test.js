@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
-import { keepAfloat, isSubmerged, reachableInWater, waterFlow, upstreamYaw, keysToward, upstreamSource } from '../src/skills/swimming.js'
+import { keepAfloat, isSubmerged, reachableInWater, waterFlow, upstreamYaw, keysToward, upstreamSource, dryLand, getAshore } from '../src/skills/swimming.js'
 
 // A world with water up to (not including) y = 63, like a lake whose surface is at 63.
 const SURFACE = 63
@@ -110,4 +110,39 @@ test('stuck against a current: finds the water it comes from, upstream and in re
   }
   assert.deepEqual(upstreamSource(bot, new Vec3(1, 0, 0)), new Vec3(-3, 62, 0))
   assert.equal(upstreamSource(bot, new Vec3(0, 0, 1)), null, 'none up a current flowing the other way')
+})
+
+// A lake (surface at y = 63) with its bank at x >= 6, one block higher.
+function lakeBot ({ bank = 6 } = {}) {
+  const bot = new EventEmitter()
+  bot.entity = { position: new Vec3(0.5, 62.6, 0.5), isInWater: true }
+  bot.blockAt = (p) => {
+    if (p.x >= bank) return p.y <= 63 ? { name: 'grass_block', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }
+    if (p.y < 55) return { name: 'dirt', boundingBox: 'block' }
+    return p.y <= 62 ? { name: 'water', boundingBox: 'empty' } : { name: 'air', boundingBox: 'empty' }
+  }
+  bot.went = []
+  bot.pathfinder = { goto: async (goal) => { bot.went.push(goal) } }
+  return bot
+}
+
+test('in the water at bedtime, it swims to the nearest bank', async () => {
+  const bot = lakeBot()
+  assert.deepEqual(dryLand(bot)[0], new Vec3(6, 64, 0))
+  await getAshore(bot)
+  assert.equal(bot.went.length, 1)
+  assert.ok(bot.went[0].isEnd(new Vec3(6, 64, 0)))
+  assert.ok(!bot.went[0].isEnd(new Vec3(3, 62, 0)), 'not the water')
+})
+
+test('with no land in sight it says so, and on dry land it stays put', async () => {
+  await assert.rejects(getAshore(lakeBot({ bank: 100 })), /no land in sight/)
+  const bobbing = lakeBot() // at the top of a bob: out of the water for a moment
+  Object.assign(bobbing.entity, { isInWater: false, onGround: false, position: new Vec3(0.5, 63.2, 0.5) })
+  await getAshore(bobbing)
+  assert.equal(bobbing.went.length, 1)
+  const dry = lakeBot({ bank: 0 })
+  Object.assign(dry.entity, { isInWater: false, onGround: true, position: new Vec3(0.5, 64, 0.5) })
+  await getAshore(dry)
+  assert.equal(dry.went.length, 0)
 })

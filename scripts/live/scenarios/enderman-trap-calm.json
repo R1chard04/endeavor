@@ -4,7 +4,7 @@
   "about": "One calm enderman 8 blocks off on warped nylium: Endeavor walks up, puts its boat down under it, and kills it in the boat from outside its reach",
   "steps": [
     {
-      "console": "gamerule mobGriefing false"
+      "console": "gamerule mob_griefing false"
     },
     {
       "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"

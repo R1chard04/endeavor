@@ -3,6 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import { Vec3 } from 'vec3'
@@ -81,18 +82,58 @@ test('with the inventory full and nothing to throw away, says so instead of fail
   await assert.rejects(collect(bot, gather, ['oak_log'], 1), /inventory is full/)
 })
 
-test("picking up drops gives up on one it can't get to (the collect plugin would wait for ever)", async () => {
+// Dropped items, and a bot whose pathfinder gets to those it can reach (and picks them up there).
+function dropsBot (items, { reachable = () => true } = {}) {
+  const bot = new EventEmitter()
+  const went = []
+  let stopWalking = null
+  bot.entities = Object.fromEntries(items.map(({ id, x, name }) => [id, {
+    id, name: 'item', isValid: true, position: new Vec3(x, 64, 0), getDroppedItem: () => ({ name })
+  }]))
+  Object.assign(bot, {
+    went,
+    entity: { position: new Vec3(0, 64, 0) },
+    pathfinder: {
+      setGoal: (goal) => { if (!goal) stopWalking?.() },
+      goto: ({ entity }) => {
+        went.push(entity.id)
+        if (!reachable(entity)) return new Promise((resolve, reject) => { stopWalking = () => reject(new Error('GoalChanged')) })
+        bot.entity.position = entity.position.clone()
+        entity.isValid = false
+        delete bot.entities[entity.id]
+        return Promise.resolve()
+      }
+    }
+  })
+  return bot
+}
+
+test("picking up drops: one it can't get to is left after a while, and not tried again when the job restarts", async () => {
+  const { pickUpDrops, dropsNear } = await import('../src/skills/drops.js')
+  const bot = dropsBot([{ id: 1, x: 1, name: 'blaze_rod' }, { id: 2, x: 3, name: 'blaze_rod' }], { reachable: (e) => e.id !== 1 })
+  const spot = new Vec3(0, 64, 0)
+  assert.equal(await pickUpDrops(bot, spot, { settle: 0, timeLimit: 200 }), false)
+  assert.deepEqual(bot.went, [1], 'nearest first, until the time was up')
+  assert.deepEqual(dropsNear(bot, spot, 5).map((e) => e.id), [2])
+  assert.equal(await pickUpDrops(bot, spot, { settle: 0, timeLimit: 200 }), true)
+  assert.deepEqual(bot.went, [1, 2], 'straight to the other one')
+})
+
+test('picking up drops: only what it came for, not the junk lying about', async () => {
   const { pickUpDrops } = await import('../src/skills/drops.js')
-  const { Vec3 } = await import('vec3')
-  let stopped = false
-  const targets = new Set(['x'])
-  const bot = {
-    entities: { 1: { name: 'item', position: new Vec3(1, 64, 0) } },
-    collectBlock: { collect: () => new Promise(() => {}), targets: { clear: () => targets.clear() } },
-    pathfinder: { stop: () => { stopped = true } }
-  }
-  const started = Date.now()
-  assert.equal(await pickUpDrops(bot, new Vec3(0, 64, 0), { timeLimit: 100 }), false)
-  assert.ok(Date.now() - started < 2000)
-  assert.ok(stopped && targets.size === 0, 'and the plugin stops')
+  const bot = dropsBot([{ id: 1, x: 1, name: 'netherrack' }, { id: 2, x: 4, name: 'blaze_rod' }, { id: 3, x: 2, name: 'blaze_rod' }])
+  assert.equal(await pickUpDrops(bot, new Vec3(0, 64, 0), { settle: 0, names: ['blaze_rod'] }), true)
+  assert.deepEqual(bot.went, [3, 2])
+})
+
+test('picking up drops: after a fight cuts a try short, a new drop goes before the one it was stuck on', async () => {
+  const { pickUpDrops } = await import('../src/skills/drops.js')
+  const bot = dropsBot([{ id: 1, x: 1, name: 'blaze_rod' }], { reachable: (e) => e.id !== 1 })
+  const spot = new Vec3(0, 64, 0)
+  const fight = new AbortController()
+  setTimeout(() => { fight.abort(); bot.pathfinder.setGoal(null) }, 1200)
+  await assert.rejects(pickUpDrops(bot, spot, { settle: 0, signal: fight.signal }))
+  bot.entities[2] = { id: 2, name: 'item', isValid: true, position: new Vec3(3, 64, 0), getDroppedItem: () => ({ name: 'blaze_rod' }) }
+  await pickUpDrops(bot, spot, { settle: 0, timeLimit: 200 })
+  assert.deepEqual(bot.went.slice(0, 2), [1, 2], 'the new one first, though it is further')
 })

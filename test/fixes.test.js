@@ -7,7 +7,9 @@ import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import { EventEmitter } from 'node:events'
 import toolPlugin from 'mineflayer-tool'
-import { fixRegistry, fixToolPlugin } from '../src/fixes.js'
+import { Vec3 } from 'vec3'
+import chunkLoader from 'prismarine-chunk'
+import { fixRegistry, fixToolPlugin, fixBlockSearch, fixWallCollisions, fixHangingOverEdge, stepBack } from '../src/fixes.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -127,4 +129,103 @@ test('a route asked for in mid-air starts where it will land, not where it is', 
   start = 'unset'
   bot.pathfinder.getPathFromTo({ countScaffoldingItems: () => 10 }, bot.entity.position, {}, {})
   assert.equal(start, undefined, 'on the ground: as before')
+})
+
+// Searching for blocks: three chunks by the origin, y 0-127.
+function searchBot (blocks) {
+  const Chunk = chunkLoader(registry)
+  const columns = new Map()
+  for (const cx of [-1, 0, 1]) columns.set(`${cx},0`, new Chunk({ minY: 0, worldHeight: 128 }))
+  const bot = {
+    registry,
+    game: { minY: 0, height: 128 },
+    entity: { position: new Vec3(8.5, 40, 8.5) },
+    asked: [],
+    world: { getColumn: (x, z) => columns.get(`${x},${z}`) },
+    findBlocks: (options) => { bot.asked.push(options); return [] }
+  }
+  for (const [name, x, y, z] of blocks) {
+    columns.get(`${x >> 4},${z >> 4}`).setBlockStateId(new Vec3(x & 15, y, z & 15), registry.blocksByName[name].defaultState)
+  }
+  fixBlockSearch(bot)
+  return bot
+}
+const idOf = (name) => registry.blocksByName[name].id
+
+test('searching for blocks: nearest first, within the distance, no more than asked for', () => {
+  const bot = searchBot([['spawner', 8, 70, 8], ['spawner', -10, 40, 3], ['spawner', 9, 42, 8], ['netherrack', 8, 41, 8]])
+  const find = (options) => bot.findBlocks({ matching: idOf('spawner'), ...options }).map(String)
+  assert.deepEqual(find({ maxDistance: 64, count: 10 }), ['(9, 42, 8)', '(-10, 40, 3)', '(8, 70, 8)'])
+  assert.deepEqual(find({ maxDistance: 64 }), ['(9, 42, 8)'])
+  assert.deepEqual(find({ maxDistance: 20, count: 10 }), ['(9, 42, 8)', '(-10, 40, 3)'])
+  assert.deepEqual(find({ maxDistance: 64, point: new Vec3(8, 80, 8) }), ['(8, 70, 8)'])
+  assert.deepEqual(bot.findBlocks({ matching: [idOf('netherrack'), idOf('spawner')], maxDistance: 64, count: 2 }).map(String), ['(8, 41, 8)', '(9, 42, 8)'])
+  assert.equal(bot.asked.length, 0)
+})
+
+test("searching for blocks doesn't go through parts of the world that are all something else", () => {
+  const bot = searchBot([['spawner', 9, 42, 8]])
+  let looked = 0
+  const { sections } = bot.world.getColumn(1, 0)
+  for (const section of sections) {
+    const get = section.data.get.bind(section.data)
+    section.data.get = (i) => { looked++; return get(i) }
+  }
+  assert.deepEqual(bot.findBlocks({ matching: idOf('warped_nylium'), maxDistance: 64 }), [])
+  assert.equal(looked, 0)
+})
+
+test('searches with a function of their own still go to mineflayer', () => {
+  const bot = searchBot([])
+  bot.findBlocks({ matching: () => true })
+  bot.findBlocks({ matching: idOf('spawner'), useExtraInfo: true })
+  assert.equal(bot.asked.length, 2)
+})
+
+test("right up against a wall, it still counts as a wall (rounding put the bot a hair inside it, and it walked in)", async () => {
+  const { createRequire } = await import('node:module')
+  const AABB = createRequire(createRequire(import.meta.url).resolve('mineflayer'))('prismarine-physics/lib/aabb.js')
+  const block = (x, y, z) => new AABB(x, y, z, x + 1, y + 1, z + 1)
+  const bot = (x, y, z) => new AABB(x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3)
+  const wall = block(10, 99, 1)
+  const against = bot(10.2, 99, 2 + 0.3) // where the physics itself puts it when it hits this wall
+  assert.ok(against.minZ < 2, 'the rounding')
+  assert.equal(wall.computeOffsetZ(against, -0.1), -0.1, 'before: straight into the wall')
+  fixWallCollisions()
+  assert.ok(Math.abs(wall.computeOffsetZ(against, -0.1)) < 1e-9, 'now it stops there')
+  assert.equal(wall.computeOffsetZ(against, 0.1), 0.1, 'and can still walk away')
+  assert.equal(block(9, 99, 1).computeOffsetX(against, -0.1), -0.1, 'and along it, without catching on the next block')
+  assert.equal(block(10, 98, 2).computeOffsetY(against, -0.08), 0, 'the floor holds')
+  assert.ok(Math.abs(wall.computeOffsetZ(bot(10.2, 99, 2.5), -0.5) + 0.2) < 1e-9, 'stops at the wall from further off')
+})
+
+// On the end of a bridge along x (blocks up to x = -135, at y = 63), over nothing.
+function bridgeEnd (x, { y = 64, building = false, moving = false } = {}) {
+  const bot = new EventEmitter()
+  bot.entity = { position: new Vec3(x, y, -268.5), velocity: new Vec3(-0.03, -0.08, 0), onGround: true, isInWater: false }
+  bot.blockAt = (p) => ({ boundingBox: p.y === 63 && p.x >= -135 && p.z === -269 ? 'block' : 'empty' })
+  bot.pathfinder = { isBuilding: () => building, isMoving: () => moving }
+  return bot
+}
+
+test('left leaning out over the end of a bridge, it steps back onto it (before the pathfinder centers it on thin air)', () => {
+  const bot = bridgeEnd(-135.25)
+  let seen = null
+  bot.on('physicsTick', () => { seen = bot.entity.position.x }) // the pathfinder's own step, added first
+  fixHangingOverEdge(bot)
+  bot.emit('physicsTick')
+  assert.equal(Math.floor(seen), -135, 'back over the block')
+  assert.ok(Math.abs(seen + 135.25) <= 0.35, 'only a small step')
+  assert.equal(bot.entity.velocity.x, 0)
+})
+
+test('it leans out as far as it needs while it puts a block down, and is left alone on solid ground and in the air', () => {
+  const x = (bot) => { fixHangingOverEdge(bot); bot.emit('physicsTick'); return bot.entity.position.x }
+  assert.equal(x(bridgeEnd(-135.25, { building: true })), -135.25)
+  assert.equal(x(bridgeEnd(-135.25, { moving: true })), -135.25, 'walking off it, on its route: a step down')
+  assert.equal(x(bridgeEnd(-134.9)), -134.9)
+  const falling = bridgeEnd(-135.25)
+  falling.entity.onGround = false
+  assert.equal(x(falling), -135.25)
+  assert.equal(stepBack(bridgeEnd(-140)), null, 'nothing near to step back to')
 })

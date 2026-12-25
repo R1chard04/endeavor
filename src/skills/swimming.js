@@ -9,7 +9,10 @@
 // carries us off: it pushed the bot about around lava lakes, and into a lava
 // hole once.
 
+import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+
+const { goals } = pathfinderPkg
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 // How hard a current pushes, next to how hard the bot swims (0.014 / 0.02 in the game's physics).
@@ -218,4 +221,45 @@ export function upstreamSource (bot, flow) {
     }
   }
   return best?.pos ?? null
+}
+
+const LAND_RANGE = 32 // blocks to look for dry land
+const LAND_CHOICES = 8 // the pathfinder takes whichever of these it gets to soonest
+
+/** Swim to the nearest dry land and stand on it. Throws if there's none in sight. */
+export async function getAshore (bot, { signal, log = () => {} } = {}) {
+  if (!inOrOnWater(bot)) return
+  const spots = dryLand(bot)
+  if (!spots.length) throw new Error("I'm in the water, with no land in sight")
+  log(`Getting out of the water, to ${spots[0]}`)
+  await bot.pathfinder.goto(new goals.GoalCompositeAny(spots.map((p) => new goals.GoalBlock(p.x, p.y, p.z))))
+  signal?.throwIfAborted()
+}
+
+/** In the water, or at the top of a bob, just clear of it (for a moment that doesn't count as in it). */
+export function inOrOnWater (bot) {
+  if (bot.entity.isInWater) return true
+  const p = bot.entity.position
+  return !bot.entity.onGround && [0.1, 1].some((down) => isWaterBlock(bot.blockAt(p.offset(0, -down, 0).floored())))
+}
+
+/** The nearest places to stand on dry land, nearest first. */
+export function dryLand (bot, { range = LAND_RANGE, count = LAND_CHOICES } = {}) {
+  const from = bot.entity.position.floored()
+  const open = (b) => b?.boundingBox === 'empty' && !isWaterBlock(b) && b.name !== 'lava'
+  const found = []
+  // Ring by ring outward, so it can stop early.
+  for (let r = 1; r <= range && found.length < count; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz += Math.abs(dx) === r ? 1 : 2 * r) {
+        for (let dy = -2; dy <= 5; dy++) {
+          const p = from.offset(dx, dy, dz)
+          const ground = bot.blockAt(p.offset(0, -1, 0))
+          if (ground?.boundingBox !== 'block' || ground.name === 'magma_block' || ground.name === 'cactus') continue
+          if (open(bot.blockAt(p)) && open(bot.blockAt(p.offset(0, 1, 0)))) found.push(p)
+        }
+      }
+    }
+  }
+  return found.sort((a, b) => a.distanceTo(from) - b.distanceTo(from)).slice(0, count)
 }

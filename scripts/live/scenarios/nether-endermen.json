@@ -2,7 +2,7 @@
   "world": "flat", "setup": "nether-arena",
   "about": "Endermen on warped nylium (as in a warped forest), Endeavor with a boat: it traps them in the boat (or fights them behind its shield) and gets 2 ender pearls without dying",
   "steps": [
-    { "console": "gamerule mobGriefing false" },
+    { "console": "gamerule mob_griefing false" },
     { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium" },
     { "console": "give Endeavor minecraft:oak_boat" },
     { "console": "execute in minecraft:the_nether run summon minecraft:enderman 12 99 0" },

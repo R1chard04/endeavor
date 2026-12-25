@@ -2,7 +2,7 @@
   "world": "flat", "setup": "nether-arena",
   "about": "One calm enderman 8 blocks off on warped nylium, Endeavor with a boat: it traps it in the boat and kills it from outside its reach",
   "steps": [
-    { "console": "gamerule mobGriefing false" },
+    { "console": "gamerule mob_griefing false" },
     { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium" },
     { "console": "give Endeavor minecraft:oak_boat" },
     { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 0.5 0 0" },

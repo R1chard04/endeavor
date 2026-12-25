@@ -24,6 +24,7 @@ function fakeBot ({ dimension = 'overworld', timeOfDay = MIDNIGHT, day = 3, mobs
   bot.isSleeping = false
   bot.inventory = { items: () => items.map((name) => ({ name, count: 1 })) }
   bot.findBlock = () => null
+  bot.blockAt = (pos) => ({ name: inWater && pos.y < 65 ? 'water' : pos.y < 64 ? 'grass_block' : 'air', position: pos })
   bot.nearestEntity = (match) => mobs.find(match) ?? null
   return bot
 }

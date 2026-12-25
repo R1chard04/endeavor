@@ -3,7 +3,7 @@
   "about": "Endeavor builds a portal, goes to the Nether through it, and comes back home",
   "steps": [
     { "console": "difficulty easy" },
-    { "console": "gamerule doMobSpawning false" },
+    { "console": "gamerule spawn_mobs false" },
     { "console": "time set 1000" },
     { "console": "gamemode spectator Tester" },
     { "console": "tp Tester 100.5 -55 95.5" },

@@ -3,7 +3,7 @@
   "about": "A real fortress (placed with /place structure) 80 blocks off in real Nether terrain: Endeavor scouts for it, finds the blaze spawner inside and gets 2 blaze rods",
   "steps": [
     { "console": "difficulty easy" },
-    { "console": "gamerule doMobSpawning false" },
+    { "console": "gamerule spawn_mobs false" },
     { "console": "gamemode spectator Tester" },
     { "console": "execute in minecraft:the_nether run forceload add 120 -80 300 80" },
     { "console": "execute in minecraft:the_nether run tp Tester 200 100 0" },

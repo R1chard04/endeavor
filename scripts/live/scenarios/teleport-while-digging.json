@@ -1,0 +1,33 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Teleported in the middle of digging a tunnel, to another dimension and then far off in the same one: Endeavor carries on, and doesn't crash",
+  "steps": [
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "execute in minecraft:the_nether run fill 3 99 -24 23 116 24 minecraft:netherrack" },
+    { "console": "gamemode creative Tester" },
+    { "console": "execute in minecraft:the_nether run fill 21 99 -1 23 101 1 minecraft:air" },
+    { "console": "execute in minecraft:the_nether run tp Tester 22.5 99 0.5" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "chat": "!come" },
+    { "wait": 4 },
+    { "console": "execute in minecraft:overworld run tp Endeavor 0.5 -60 0.5" },
+    { "wait": 6 },
+    { "check": "still there after changing dimension", "chat": "!inv", "expect": "I have" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 0.5" },
+    { "wait": 4 },
+    { "chat": "!come" },
+    { "wait": 4 },
+    { "console": "execute in minecraft:overworld run tp Tester 0.5 -60 0.5" },
+    { "console": "execute in minecraft:overworld run tp Endeavor 0.5 -60 3.5" },
+    { "wait": 2 },
+    { "console": "execute in minecraft:overworld run fill 5 -60 -3 20 -50 9 minecraft:dirt" },
+    { "console": "execute in minecraft:overworld run tp Tester 25.5 -60 3.5" },
+    { "wait": 2 },
+    { "chat": "!come" },
+    { "wait": 2 },
+    { "console": "execute in minecraft:overworld run tp Endeavor 2000.5 -60 2000.5" },
+    { "wait": 6 },
+    { "check": "still there after going far off", "chat": "!inv", "expect": "I have" }
+  ]
+}

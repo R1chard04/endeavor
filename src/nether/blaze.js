@@ -9,7 +9,8 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { countItem } from '../skills/inventory.js'
-import { pickUpDrops } from '../skills/drops.js'
+import { pickUpDrops, dropsNear } from '../skills/drops.js'
+import { leaveAlone } from '../skills/mobs.js'
 import { spot, scoutFor } from './scout.js'
 import { rememberPlace, recallPlace, forgetPlace } from './travel.js'
 import { approach } from '../skills/collect.js'
@@ -37,10 +38,12 @@ const BLAZE_SHOOTS_FROM = 48
 const PATH_TIME_LIMIT_MS = 20_000
 const CLIMB_BLOCKS = 16 // to build up to the spawner with, plus a block a block of height
 const STOCK_UP_MS = 30_000
-const PICKUP_RETRY_MS = 30_000
+const CLEAR_OF_SPAWNER = 32 // done with the blazes: get this far from their spawner
+const LEAVE_LEG_MS = 15_000
 const DIG_TIME_LIMIT_MS = 3 * 60_000
 
 let lastSpawner = null
+let saidWaiting = null // for how many rods we last said we're waiting
 
 /**
  * Get `count` more blaze rods: until we have `total` (default: `count` more
@@ -54,22 +57,53 @@ export async function getBlazeRods (bot, count, { signal, log = () => {}, say = 
   if (!spawner.equals(lastSpawner ?? spawner.offset(1, 0, 0))) say(`Found a blaze spawner at ${spawner}`)
   lastSpawner = spawner
   const until = Date.now() + timeLimit
-  let nextPickup = 0
   while (countItem(bot, 'blaze_rod') < target) {
     signal?.throwIfAborted()
     if (Date.now() > until) throw new Error(`I only got ${countItem(bot, 'blaze_rod') - (target - count)} of ${count} blaze rods in time`)
     // Healing takes food: without any, stop while we can still get home.
     if (bot.health < RECOVER_BELOW && !bestFood(bot)) throw new Error("I'm out of food and hurt: I need to go home and eat")
     if (bot.health < RECOVER_BELOW) await recover(bot, spawner, { signal, log })
-    if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log })
-    if (rodsLying(bot, spawner).length > 0 && Date.now() > nextPickup) {
-      const had = countItem(bot, 'blaze_rod')
+    // Rods first, wherever the fight took us, then back to the spawner. Only
+    // rods: it used to go round for every bit of junk it had thrown away too.
+    const around = [bot.entity.position.clone(), spawner].find((spot) => dropsNear(bot, spot, DROPS_RADIUS, ['blaze_rod']).length > 0)
+    if (around) {
       log('Picking up blaze rods')
-      await pickUpDrops(bot, spawner, { signal, radius: DROPS_RADIUS })
-      // None picked up: out of reach (fallen onto a ledge). Not again straight away.
-      if (countItem(bot, 'blaze_rod') === had) nextPickup = Date.now() + PICKUP_RETRY_MS
+      await pickUpDrops(bot, around, { signal, radius: DROPS_RADIUS, names: ['blaze_rod'], settle: 0 })
+      continue
     }
-    await sleep(1000, signal) // blazes come to us; the reflexes take them on
+    if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log })
+    // Blazes come to us; the reflexes take them on. (A spawner takes 10 to 40 seconds between lots.)
+    const have = countItem(bot, 'blaze_rod')
+    if (saidWaiting !== have) log(`At the spawner, waiting for more blazes (${have} of ${target} rods)`)
+    saidWaiting = have
+    await sleep(250, signal)
+  }
+}
+
+/**
+ * Done with the blazes: get well away from their spawner, without turning
+ * back to fight. A spawner keeps making more for as long as we're within 16
+ * blocks of it, so with its rods in hand the bot fought on there for
+ * minutes. Those that follow us out are fought once we're clear.
+ */
+export async function leaveSpawner (bot, { signal, log = () => {} } = {}) {
+  const spawner = bot.game.dimension === 'the_nether' && recallPlace(bot, 'blaze spawner')
+  const distance = () => bot.entity.position.distanceTo(spawner)
+  if (!spawner || distance() >= CLEAR_OF_SPAWNER) return
+  const there = bot.blockAt(spawner)
+  if (there && there.name !== 'spawner') return forgetPlace(bot, 'blaze spawner') // someone broke it
+  log(`Leaving the blaze spawner (${distance().toFixed(0)} blocks off)`)
+  const before = distance()
+  leaveAlone(bot, 'blaze', LEAVE_LEG_MS)
+  const timer = setTimeout(() => bot.pathfinder.setGoal(null), LEAVE_LEG_MS)
+  try {
+    await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNear(spawner.x, spawner.y, spawner.z, CLEAR_OF_SPAWNER)))
+  } catch {
+    signal?.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
+    // Clear of it, or getting nowhere: fight whatever is still after us.
+    if (!signal?.aborted || distance() < before + 3) leaveAlone(bot, 'blaze', 0)
   }
 }
 
@@ -183,10 +217,4 @@ async function recover (bot, spawner, { signal, log }) {
     if (bot.food < 20 && bestFood(bot)) await eat(bot).catch(() => {})
     await sleep(1000, signal)
   }
-}
-
-function rodsLying (bot, around) {
-  const rod = bot.registry.itemsByName.blaze_rod.id
-  return Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(around) <= DROPS_RADIUS &&
-    e.getDroppedItem?.()?.type === rod)
 }

@@ -7,15 +7,16 @@
 //   npm start -- --wood 10 --exit          chop 10 logs, then disconnect
 
 import { parseArgs, format } from 'node:util'
-import { createWriteStream, mkdirSync, renameSync, statSync } from 'node:fs'
+import { appendFileSync, createWriteStream, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
-import pathfinderPkg from 'mineflayer-pathfinder'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
 import { createMovements, guardEdges, adjustDrops } from './movement.js'
-import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir } from './fixes.js'
+import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir, fixBlockSearch, fixWallCollisions, fixHangingOverEdge } from './fixes.js'
+import { logFights, recordAccidents } from './debug.js'
+import { pathfinder } from './routes.js'
 import { buildGatherData } from './planner/sources.js'
 import { TaskRunner } from './tasks.js'
 import { Reflexes } from './survival/reflexes.js'
@@ -25,8 +26,6 @@ import { createCommandHandler, parseItem } from './commands.js'
 import { collect } from './skills/collect.js'
 import { obtain } from './skills/obtain.js'
 import { countItem, inventorySummary } from './skills/inventory.js'
-
-const { pathfinder } = pathfinderPkg
 
 const { values: cli } = parseArgs({
   options: {
@@ -51,6 +50,20 @@ const log = (...args) => {
   logFile.write(line + '\n')
 }
 
+// Why it went, if it goes suddenly: a crash's message only went to the
+// terminal, and the file just stopped. (Written at once: the stream above
+// wouldn't get the chance.)
+const lastWords = (text) => {
+  try { appendFileSync(LOG_FILE, `${new Date().toLocaleString()} ${text}\n`) } catch {}
+}
+process.on('uncaughtExceptionMonitor', (err) => lastWords(`Crashed: ${err?.stack ?? err}`))
+for (const [name, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
+  process.once(name, () => {
+    lastWords(`Stopped from outside (${name === 'SIGINT' ? 'Ctrl+C' : name})`)
+    process.exit(128 + number)
+  })
+}
+
 // Survives reconnects, unlike the bot object.
 const state = {
   auto: cli.auto,
@@ -67,6 +80,7 @@ function connect () {
     version: config.version,
     auth: config.auth
   })
+  bot.setMaxListeners(50) // (it's many small parts, each listening for itself)
   bot.loadPlugin(pathfinder)
   bot.loadPlugin(collectBlockPkg.plugin)
 
@@ -84,20 +98,39 @@ function connect () {
     fixPathfinderStop(bot)
     fixTowerPlacement(bot)
     fixPathStartInAir(bot)
+    fixBlockSearch(bot)
+    fixWallCollisions()
+    fixHangingOverEdge(bot)
 
     bot.pathfinder.setMovements(createMovements(bot))
     guardEdges(bot)
     adjustDrops(bot)
     // ENDEAVOR_DEBUG_PATH=1: log every route the pathfinder plans, and why it drops one.
     if (process.env.ENDEAVOR_DEBUG_PATH) {
+      let route = []
+      let putBack = 0
+      bot.on('forcedMove', () => putBack++)
+      bot.on('path_update', (r) => { route = r.path })
       bot.on('path_update', (r) => log(`path: ${r.status}, ${r.path.length} steps (${r.visitedNodes} looked at), from ${bot.entity.position.floored()}${r.path.length ? ` to ${r.path.at(-1).x},${r.path.at(-1).y},${r.path.at(-1).z}` : ''}`))
-      bot.on('path_reset', (reason) => log(`path reset: ${reason} at ${bot.entity.position.floored()}`))
+      bot.on('path_reset', (reason) => {
+        log(`path reset: ${reason} at ${bot.entity.position.floored()}`)
+        if (reason !== 'stuck') return
+        const keys = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'].filter((key) => bot.getControlState(key)).join('+')
+        const next = route.slice(0, 3).map((n) => `${n.x},${n.y},${n.z}${n.toBreak.length ? ' dig' : ''}${n.toPlace.length ? ' place' : ''}`).join(' > ')
+        log(`  stuck: at ${bot.entity.position}, ${bot.entity.onGround ? 'on the ground' : 'in the air'}, moving ${bot.entity.velocity}, pressing ${keys || 'nothing'}, holding ${bot.heldItem?.name}${bot.pathfinder.isMining() ? ', digging' : ''}${bot.pathfinder.isBuilding() ? ', building' : ''}, put back by the server ${putBack} times; next: ${next}`)
+      })
       const placeBlock = bot.placeBlock.bind(bot)
       bot.placeBlock = (ref, face, ...rest) => placeBlock(ref, face, ...rest).catch((err) => {
         const p = bot.entity.position
         log(`place failed: ${err.message} (against ${ref?.name} at ${ref?.position}, face ${face}; we're at ${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}, ${bot.entity.onGround ? 'on the ground' : 'in the air'}, holding ${bot.heldItem?.name})`)
         throw err
       })
+    }
+    // ENDEAVOR_DEBUG_FIGHT=1: log what each hit was made with, and how long
+    // after a kill it has the drop. (The live tests turn this on.)
+    if (process.env.ENDEAVOR_DEBUG_FIGHT) {
+      logFights(bot, log)
+      recordAccidents(bot, log)
     }
     // Ore is often 30+ blocks down; give the pathfinder longer to plan a dig route.
     bot.pathfinder.thinkTimeout = 10_000

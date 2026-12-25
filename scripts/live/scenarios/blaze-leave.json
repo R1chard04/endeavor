@@ -1,0 +1,22 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "With its blaze rods in hand, next to a spawner that keeps making blazes: it goes off to look for endermen instead of fighting on there",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:nether_bricks" },
+    { "console": "give Endeavor minecraft:diamond_pickaxe" },
+    { "console": "give Endeavor minecraft:oak_boat" },
+    { "console": "execute in minecraft:the_nether run setblock 0 99 10 minecraft:spawner{SpawnData:{entity:{id:\"minecraft:blaze\"}}}" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 1.5 99 8.5" },
+    { "wait": 1 },
+    { "markLog": true },
+    { "chat": "!rods 1" },
+    { "trace": 180, "every": 10, "untilLog": "Done: get 1 blaze rod|finish \"get 1 blaze rod|I died" },
+    { "chat": "!pearls 1" },
+    { "trace": 60, "every": 5 },
+    { "console": "execute in minecraft:the_nether run tp Tester Endeavor" },
+    { "wait": 2 },
+    { "check": "got away from the spawner", "farFrom": [0, 99, 10], "atLeast": 32 },
+    { "check": "alive and well", "health": 6 },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

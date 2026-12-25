@@ -8,7 +8,7 @@
 //   neutral          endermen: until angry (they scream: the "creepy" flag) or they hit us
 //                    zombified piglins: until one is hit, or one hits us (then the group)
 //                    piglins: while we wear a piece of gold armor; hostile otherwise
-//                    (and babies never attack)
+//                    (and baby piglins never attack; baby zombified ones do)
 
 const NEUTRAL = new Set(['enderman', 'zombified_piglin', 'piglin'])
 // Typed "animal" or "mob" in the game's data, but they attack on sight.
@@ -31,10 +31,26 @@ export function isNeutral (entity) {
   return NEUTRAL.has(entity?.name)
 }
 
+/**
+ * Killed already, but still falling over: it stays in the world for another
+ * second. (Its drops are there at once, and hitting it does nothing.)
+ */
+export function isDying (bot, entity) {
+  const health = flag(bot, entity, 'health')
+  return typeof health === 'number' && health <= 0
+}
+
+/** Dead or gone from the world. */
+export function isGone (bot, entity) {
+  return !entity.isValid || isDying(bot, entity)
+}
+
 /** A threat to us right now: hostile, or a neutral mob that has turned on us. */
 export function isThreat (bot, entity) {
+  if (isDying(bot, entity)) return false
   if (alwaysHostile(entity)) return true
-  if (!isNeutral(entity) || isBaby(bot, entity)) return false
+  if (!isNeutral(entity)) return false
+  if (entity.name === 'piglin' && isBaby(bot, entity)) return false // (baby zombified piglins do attack)
   if (isAngry(bot, entity)) return true
   if (entity.name === 'enderman') return flag(bot, entity, 'creepy') === true
   if (entity.name === 'piglin') return !wearingGold(bot)
@@ -82,6 +98,20 @@ export function isHandled (bot, entity) {
   return handledBy.get(bot)?.has(entity.id) ?? false
 }
 
+/**
+ * Mobs we're walking away from for now (the blazes at a spawner, once we
+ * have our rods): the fight reflex doesn't turn back for those. It still
+ * takes cover from them when hurt.
+ */
+const leftAlone = new WeakMap() // bot -> Map(mob name -> until)
+export function leaveAlone (bot, name, forMs) {
+  if (!leftAlone.has(bot)) leftAlone.set(bot, new Map())
+  leftAlone.get(bot).set(name, Date.now() + forMs)
+}
+export function isLeftAlone (bot, entity) {
+  return (leftAlone.get(bot)?.get(entity.name) ?? 0) > Date.now()
+}
+
 /** Wearing at least one piece of gold armor (piglins leave you alone then). */
 export function wearingGold (bot) {
   return ['head', 'torso', 'legs', 'feet'].some((slot) =>
@@ -93,7 +123,7 @@ export function wearingGold (bot) {
  * to catch them: a full-strength sword hit also hits everything within a
  * block of the target. (A swing a little short of full strength doesn't sweep.)
  */
-export function bystandersNear (bot, target, range = 2) {
+export function bystandersNear (bot, target, range = 2.5) {
   return Object.values(bot.entities ?? {}).filter((e) =>
     e !== target && e !== bot.entity && isNeutral(e) && !isThreat(bot, e) &&
     e.position.distanceTo(target.position) <= range)
@@ -127,7 +157,7 @@ export function blazeCharging (bot, entity) {
 
 // An entity's metadata flag, by name (e.g. 'creepy' for endermen).
 function flag (bot, entity, name) {
-  const index = bot.registry.entitiesByName[entity.name]?.metadataKeys?.indexOf(name)
+  const index = bot.registry?.entitiesByName[entity.name]?.metadataKeys?.indexOf(name)
   return index >= 0 ? entity.metadata?.[index] : undefined
 }
 

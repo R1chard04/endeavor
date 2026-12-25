@@ -21,7 +21,7 @@ import {
   attack, runFrom, nearestHostile, equipWeapon, ARCHERS, REACH, FLIERS, FLIER_RANGE, FLIER_HEIGHT, coverAt,
   hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER, deflect
 } from '../skills/combat.js'
-import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled } from '../skills/mobs.js'
+import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled, isLeftAlone } from '../skills/mobs.js'
 import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { douse, hasWaterBucket, waterWorks } from '../skills/buckets.js'
@@ -32,6 +32,7 @@ import { needsTidying, tossJunk } from '../skills/inventory.js'
 import { sleep, waitFor } from '../util.js'
 import { SCAFFOLDING } from '../movement.js'
 import { Vec3 } from 'vec3'
+import { touchesLava, mightCome, lavaComes, wayOut, walkOut } from '../skills/lava.js'
 
 const { goals } = pathfinderPkg
 const CHECK_EVERY_MS = 500
@@ -49,6 +50,9 @@ const LOG_HURT_BELOW = 12
 const FLIER_QUIET_MS = 5000
 const GHAST_RANGE = 64
 const HIDE_FROM = new Set([...FLIERS, 'enderman']) // badly hurt, take cover from these rather than run
+const LAVA_COMING_MS = 700 // after we saw lava flow our way
+const LAVA_CHECK_MS = 200
+const PILLAR = 3 // blocks up, over lava we can't walk away from
 const FIRE_RETRY_MS = 3000 // burning with nothing to put it out: don't keep interrupting the job
 
 export class Reflexes {
@@ -62,6 +66,9 @@ export class Reflexes {
     this.inFlight = null // { priority }
     this.lastTidyAt = 0
     this.fireTriedAt = 0
+    this.lavaMoved = false
+    this.lavaCheckedAt = 0
+    this.lavaComingAt = 0
   }
 
   start () {
@@ -108,7 +115,22 @@ export class Reflexes {
     })
     // Lava does 4 damage every half second: don't wait for the next check.
     // Nor for a ghast's fireball: it covers the last few blocks in a tick or two.
-    bot.on('physicsTick', () => { if (bot.entity && (inLava(bot) || incomingFireball(bot))) this.check() })
+    bot.on('physicsTick', () => { if (bot.entity && (touchesLava(bot) || incomingFireball(bot))) this.check() })
+    // Lava flowing our way (in the Nether it's fast): leave before it gets here.
+    // (Not in the overworld, where it's slow, and we pour it out ourselves to make obsidian.)
+    bot.on('blockUpdate', (was, now) => {
+      if (now?.name !== 'lava' || was?.name === 'lava' || !bot.entity || bot.game?.dimension !== 'the_nether') return
+      if (mightCome(bot, now)) this.lavaMoved = true
+    })
+    // (Working out where it can get to takes a while, so once for all the lava that moved this tick.)
+    bot.on('physicsTick', () => {
+      if (!this.lavaMoved || !bot.entity || Date.now() - this.lavaCheckedAt < LAVA_CHECK_MS) return
+      this.lavaMoved = false
+      this.lavaCheckedAt = Date.now()
+      if (!lavaComes(bot)) return
+      this.lavaComingAt = Date.now()
+      this.check()
+    })
     // Nor for a creeper that just started hissing: it blows up in 1.5 seconds.
     bot.on('entityUpdate', (entity) => {
       if (bot.entity && isHissing(bot, entity) && entity.position.distanceTo(bot.entity.position) <= CREEPER_DANGER) this.check()
@@ -133,7 +155,8 @@ export class Reflexes {
   /** The most urgent thing to deal with right now, or null. */
   mostUrgent () {
     const bot = this.bot
-    if (inLava(bot)) return { name: 'escape lava', priority: 100, run: (s) => this.escapeLava(s) }
+    if (touchesLava(bot)) return { name: 'escape lava', priority: 100, run: (s) => this.escapeLava(s) }
+    if (Date.now() - this.lavaComingAt < LAVA_COMING_MS) return { name: 'get out of the way of lava', priority: 99, run: (s) => this.dodgeLava(s) }
     if (this.shouldPutOutFire()) return { name: 'put out fire', priority: 97, run: (s) => this.putOutFire(s) }
     if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) {
       return { name: 'swim up for air', priority: 95, run: (s) => this.swimUp(s) }
@@ -181,8 +204,7 @@ export class Reflexes {
         }
         return { name: `run from ${threat.name}`, priority: 90, run: (s) => this.flee(threat, s) }
       }
-      // (Not one the job is dealing with itself: an enderman in a boat trap.)
-      const fightable = nearestHostile(bot, range, (e) => this.outOfReach(e) || isHandled(bot, e) || trappedOutOfReach(bot, e))
+      const fightable = nearestHostile(bot, range, (e) => this.notOurFight(e))
       if (fightable) return { name: `fight ${fightable.name}`, priority: 80, run: (s) => this.fight(s) }
     }
     // Being hurt by something we can't get at (a drowned throwing tridents
@@ -227,7 +249,7 @@ export class Reflexes {
     await equipWeapon(bot)
     let mob
     const range = (e) => (FLIERS.has(e.name) ? FLIER_RANGE : ALERT_RANGE)
-    while ((mob = nearestHostile(bot, FLIER_RANGE, (e) => this.outOfReach(e) || isHandled(bot, e) || trappedOutOfReach(bot, e) || e.position.distanceTo(bot.entity.position) > range(e)))) {
+    while ((mob = nearestHostile(bot, FLIER_RANGE, (e) => this.notOurFight(e) || e.position.distanceTo(bot.entity.position) > range(e)))) {
       signal.throwIfAborted()
       if (bot.health <= retreatAt(bot, mob)) return // the flee reflex takes over
       if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) return // breathe first
@@ -246,6 +268,12 @@ export class Reflexes {
         this.log(`Can't reach the ${mob.name}; leaving it alone for now`)
       }
     }
+  }
+
+  // Can't get at it, or the job is dealing with it (an enderman in a boat
+  // trap), or walking away from it (blazes, once we have our rods).
+  notOurFight (mob) {
+    return this.outOfReach(mob) || isHandled(this.bot, mob) || trappedOutOfReach(this.bot, mob) || isLeftAlone(this.bot, mob)
   }
 
   // A mob we recently failed to reach, unless it has come close enough to hit.
@@ -273,6 +301,28 @@ export class Reflexes {
     if (bestFood(this.bot)) await eat(this.bot).catch(() => {})
   }
 
+  // Lava on its way here: to where it can't get to, or up over it.
+  async dodgeLava (signal) {
+    const bot = this.bot
+    this.lavaComingAt = 0
+    const way = wayOut(bot)
+    if (way) {
+      if (way.length > 1) this.log(`Lava is coming: getting out of its way, to ${way.at(-1)}`)
+      await walkOut(bot, way, { signal, sleep })
+      return
+    }
+    const { x, y, z } = bot.entity.position.floored()
+    this.log("Lava is coming, and there's no way round it: building up over it")
+    const timer = setTimeout(() => bot.pathfinder.setGoal(null), 5000)
+    try {
+      await bot.pathfinder.goto(new goals.GoalBlock(x, y + PILLAR, z), { think: 500 })
+    } catch {
+      signal?.throwIfAborted()
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   // Lava kills in a couple of seconds, too fast to wait for the pathfinder:
   // steer straight at the nearest safe spot and sprint-jump until we're out.
   async escapeLava (signal) {
@@ -282,7 +332,7 @@ export class Reflexes {
     // second in lava costs about 5 health (it spent 3 seconds pouring water
     // at the bottom of a hole once, and died).
     if (walledIn(bot)) await this.climbOutOfHole(signal)
-    if (!inLava(bot)) {
+    if (!touchesLava(bot)) {
       if (isOnFire(bot)) await this.putOutFire(signal)
       return
     }
@@ -290,8 +340,18 @@ export class Reflexes {
     // feet. The lava around turns to stone, and the fire goes out.
     if (hasWaterBucket(bot) && waterWorks(bot) && lavaSourceAt(bot, bot.entity.position.floored())) {
       this.log(`In lava with ${Math.round(bot.health)} health: pouring water`)
-      await douse(bot, { signal, done: () => !inLava(bot) })
-      if (!inLava(bot)) {
+      await douse(bot, { signal, done: () => !touchesLava(bot) })
+      if (!touchesLava(bot)) {
+        if (isOnFire(bot)) await this.putOutFire(signal)
+        return
+      }
+    }
+    // Out the quickest way, and not the way it's flowing.
+    const way = wayOut(bot)
+    if (way) {
+      this.log(`In lava with ${Math.round(bot.health)} health, getting out to ${way.at(-1)}`)
+      await walkOut(bot, way, { signal, sleep })
+      if (!touchesLava(bot)) {
         if (isOnFire(bot)) await this.putOutFire(signal)
         return
       }
@@ -312,9 +372,9 @@ export class Reflexes {
         for (const c of ['forward', 'sprint', 'jump']) bot.setControlState(c, true)
         // Don't stop at the edge: lava flows up to 3 blocks and would catch us.
         const p = bot.entity.position
-        if (!inLava(bot) && Math.hypot(target.x - p.x, target.z - p.z) < 0.8) break
+        if (!touchesLava(bot) && Math.hypot(target.x - p.x, target.z - p.z) < 0.8) break
         // Still in it after a second and a half: stuck. Build up out of it.
-        if (!climbed && inLava(bot) && Date.now() - started > 1500) {
+        if (!climbed && touchesLava(bot) && Date.now() - started > 1500) {
           climbed = true
           for (const c of ['forward', 'sprint', 'jump']) bot.setControlState(c, false)
           await this.climbOutOfHole(signal)
@@ -326,14 +386,14 @@ export class Reflexes {
       this.log(`Lava escape ended at ${bot.entity.position.floored()}, health ${Math.round(bot.health)}, in lava: ${bot.entity.isInLava}`)
     }
     // We keep burning for ~15 seconds after lava, 1 damage per second. Water puts it out.
-    if (isOnFire(bot) && !inLava(bot)) await this.putOutFire(signal)
+    if (isOnFire(bot) && !touchesLava(bot)) await this.putOutFire(signal)
   }
 
   // Standing in flames, or burning with a way to put it out. (Lava is the
   // lava reflex's job; it puts the fire out afterwards.)
   shouldPutOutFire () {
     const bot = this.bot
-    if (bot.entity.isInWater || inLava(bot)) return false
+    if (bot.entity.isInWater || touchesLava(bot)) return false
     if (inFire(bot)) return true
     if (!isOnFire(bot) || Date.now() - this.fireTriedAt < FIRE_RETRY_MS || !waterWorks(bot)) return false
     return hasWaterBucket(bot) || Boolean(nearbyWater(bot))
@@ -354,7 +414,7 @@ export class Reflexes {
     try {
       const until = Date.now() + 5000
       let floorY = bot.entity.position.floored().y - 1
-      while (Date.now() < until && inLava(bot) && walledIn(bot)) {
+      while (Date.now() < until && touchesLava(bot) && walledIn(bot)) {
         signal?.throwIfAborted()
         const y = bot.entity.position.y
         const below = bot.blockAt(new Vec3(Math.floor(bot.entity.position.x), floorY, Math.floor(bot.entity.position.z)))
@@ -429,13 +489,6 @@ function lavaSourceAt (bot, pos) {
   return block?.name === 'lava' && Number(block.getProperties().level) === 0
 }
 
-// The physics flag can be stale right after a respawn, so also check for an actual lava block.
-function inLava (bot) {
-  if (!bot.entity.isInLava) return false
-  const feet = bot.entity.position.floored()
-  return [0, 1].some((dy) => bot.blockAt(feet.offset(0, dy, 0))?.name === 'lava')
-}
-
 const nearbyWater = (bot) => bot.findBlock({ matching: bot.registry.blocksByName.water.id, maxDistance: 16 })
 
 // Flames where we stand (fire on the ground we're on, or a campfire).
@@ -453,6 +506,20 @@ function isOnFire (bot) {
 
 function hasWeapon (bot) {
   return bot.inventory.items().some((i) => i.name.endsWith('_sword') || i.name.endsWith('_axe'))
+}
+
+// How many blocks of lava we'd wade through, going straight there (not counting the ones we're touching now).
+const LAVA_STEP_SCORE = 3
+function lavaOnTheWay (bot, to) {
+  const from = bot.entity.position
+  const steps = Math.ceil(Math.hypot(to.x + 0.5 - from.x, to.z + 0.5 - from.z))
+  let n = 0
+  for (let i = 1; i <= steps; i++) {
+    const x = from.x + (to.x + 0.5 - from.x) * i / steps
+    const z = from.z + (to.z + 0.5 - from.z) * i / steps
+    if ([0, -1].some((dy) => bot.blockAt(new Vec3(Math.floor(x), Math.floor(from.y) + dy, Math.floor(z)))?.name === 'lava')) n++
+  }
+  return n
 }
 
 // The best nearby spot to stand that isn't in or next to lava or fire:
@@ -481,8 +548,9 @@ function findSafeSpot (bot, radius) {
         if (!below || below.boundingBox !== 'block' || bad(below)) continue
         if (!at || at.boundingBox !== 'empty' || bad(at) || !head || head.boundingBox !== 'empty' || bad(head)) continue
         if (lavaNear(pos)) continue
-        // Water puts the fire out, so it's worth a slightly longer run.
-        const score = Math.hypot(dx, dz) + Math.abs(dy) * 2 - (at.name === 'water' ? 3 : 0)
+        // Water puts the fire out, so it's worth a slightly longer run. Going
+        // through more lava to get there isn't.
+        const score = Math.hypot(dx, dz) + Math.abs(dy) * 2 - (at.name === 'water' ? 3 : 0) + lavaOnTheWay(bot, pos) * LAVA_STEP_SCORE
         if (!best || score < best.score) best = { pos, score }
       }
     }

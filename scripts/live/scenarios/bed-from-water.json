@@ -1,0 +1,20 @@
+{
+  "world": "flat",
+  "about": "Night falls while Endeavor is swimming in the middle of a lake: it swims ashore, puts its bed down and sleeps",
+  "steps": [
+    { "console": "gamemode creative Tester" },
+    { "console": "execute in minecraft:overworld run tp Tester 20.5 -58 0.5" },
+    { "wait": 3 },
+    { "console": "execute in minecraft:overworld run fill -9 -63 -9 9 -61 9 minecraft:water" },
+    { "console": "execute in minecraft:overworld run tp Endeavor 0.5 -61 0.5" },
+    { "console": "give Endeavor minecraft:red_bed" },
+    { "console": "time set 13500" },
+    { "wait": 3 },
+    { "markLog": true },
+    { "chat": "!sleep" },
+    { "trace": 40, "every": 4, "untilLog": "Sleeping|couldn't finish|I died" },
+    { "check": "was in the water", "inLog": "Getting out of the water" },
+    { "check": "in bed", "inLog": "Sleeping" },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

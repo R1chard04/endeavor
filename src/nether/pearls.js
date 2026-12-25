@@ -26,9 +26,10 @@ import { Vec3 } from 'vec3'
 import { countItem } from '../skills/inventory.js'
 import { pickUpDrops } from '../skills/drops.js'
 import { attack, equipWeapon, holdingShield, reachTo } from '../skills/combat.js'
-import { isThreat, handle, release } from '../skills/mobs.js'
+import { isThreat, handle, release, isDying, isGone } from '../skills/mobs.js'
 import { approach } from '../skills/collect.js'
 import { spot, scoutFor } from './scout.js'
+import { leaveSpawner } from './blaze.js'
 import { rememberPlace, recallPlace } from './travel.js'
 import { sleep, waitFor } from '../util.js'
 import { bestFood } from '../skills/eat.js'
@@ -84,6 +85,7 @@ export async function getEnderPearls (bot, count, { signal, log = () => {}, say 
   const target = total ?? countItem(bot, 'ender_pearl') + count
   const until = Date.now() + timeLimit
   const skip = new Map() // enderman id -> leave it be until then
+  await leaveSpawner(bot, { signal, log })
   while (countItem(bot, 'ender_pearl') < target) {
     signal?.throwIfAborted()
     if (Date.now() > until) throw new Error(`I only got ${count - (target - countItem(bot, 'ender_pearl'))} of ${count} ender pearls in time`)
@@ -118,7 +120,7 @@ export function trappedOutOfReach (bot, entity) {
  */
 export function pickEnderman (bot, skip = () => false) {
   const me = bot.entity.position
-  const near = (e) => e.name === 'enderman' && e.isValid !== false && !skip(e) &&
+  const near = (e) => e.name === 'enderman' && e.isValid !== false && !isDying(bot, e) && !skip(e) &&
     e.position.distanceTo(me) <= SEARCH && Math.abs(e.position.y - me.y) <= MAX_CLIMB
   return bot.nearestEntity((e) => near(e) && isBoat(e.vehicle) && riding(e)) ??
     bot.nearestEntity((e) => near(e) && !riding(e))
@@ -127,8 +129,9 @@ export function pickEnderman (bot, skip = () => false) {
 // None about: to a warped forest (scouting for one if none is in sight),
 // and wait there for some to turn up.
 async function findEndermen (bot, { signal, log }) {
-  const forest = spot(bot, FOREST) ?? recallPlace(bot, 'warped forest')
-  if (forest && spot(bot, FOREST)) rememberPlace(bot, 'warped forest', forest)
+  const inSight = spot(bot, FOREST)
+  const forest = inSight ?? recallPlace(bot, 'warped forest')
+  if (inSight) rememberPlace(bot, 'warped forest', inSight)
   if (forest && forest.distanceTo(bot.entity.position) > FOREST_NEAR) {
     log(`To the warped forest at ${forest}`)
     await approach(bot, forest, { signal, log, near: FOREST_NEAR / 2 }).catch((err) => { signal?.throwIfAborted(); log(`Couldn't get there: ${err.message}`) })
@@ -139,7 +142,7 @@ async function findEndermen (bot, { signal, log }) {
     return
   }
   if (bot.game.dimension !== 'the_nether') throw new Error('No endermen about: they come out at night here, or crowd the Nether\'s warped forests')
-  const found = await scoutFor(bot, () => spot(bot, FOREST) ?? pickEnderman(bot)?.position ?? null, { signal, log, what: 'warped forest', maxDistance: FOREST_SEARCH })
+  const found = await scoutFor(bot, () => spot(bot, FOREST) ?? pickEnderman(bot)?.position ?? null, { signal, log, what: 'warped forest', maxDistance: FOREST_SEARCH, awayFrom: recallPlace(bot, 'blaze spawner') })
   if (spot(bot, FOREST)) rememberPlace(bot, 'warped forest', found)
 }
 
@@ -161,14 +164,14 @@ export async function hunt (bot, enderman, { signal, log = () => {} } = {}) {
         boat = await boatTrap(bot, enderman, { signal, log }) ?? boat
       }
     }
-    if (enderman.isValid) {
+    if (!isGone(bot, enderman)) {
       log('Fighting the enderman behind my shield')
       await attack(bot, enderman, { signal, provoke: true, giveUpAfterMs: 30_000 })
     }
   } finally {
     release(bot, enderman)
   }
-  if (!enderman.isValid) await pickUpDrops(bot, enderman.position, { signal, radius: 6 })
+  if (isGone(bot, enderman)) await pickUpDrops(bot, enderman.position, { signal, radius: 6 })
   if (boat?.isValid) await takeBoatBack(bot, boat, { signal })
 }
 

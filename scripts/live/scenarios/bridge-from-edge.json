@@ -1,0 +1,20 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Setting off across a void while leaning out over the edge (as when a fight stops it halfway through putting a bridge block down): it steps back and bridges over, and doesn't drop straight down",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 -10.5" },
+    { "wait": 1 },
+    { "console": "execute in minecraft:the_nether run fill -23 80 -6 23 98 0 minecraft:air" },
+    { "console": "gamemode creative Tester" },
+    { "console": "execute in minecraft:the_nether run tp Tester 0.5 99 4.5" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 -5.78" },
+    { "wait": 1 },
+    { "chat": "!come" },
+    { "trace": 60, "every": 3, "untilLog": "Done: come|couldn't finish|I died|fell:" },
+    { "check": "got across", "near": [0.5, 99, 4.5], "within": 4 },
+    { "check": "never fell", "neverBelow": 98.5 },
+    { "check": "never died", "notInLog": "I died" }
+  ]
+}

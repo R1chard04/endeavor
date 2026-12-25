@@ -1,0 +1,20 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Blazes that have to be dug and bridged to (they stay put): every hit is made with the sword, not the block or pickaxe it got there with",
+  "steps": [
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "execute in minecraft:the_nether run fill 4 99 -24 5 116 24 minecraft:netherrack" },
+    { "console": "execute in minecraft:the_nether run fill -8 90 -24 -4 98 24 minecraft:air" },
+    { "console": "execute in minecraft:the_nether run fill 10 99 -24 11 116 24 minecraft:netherrack" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze 7.5 99.5 0.5 {NoAI:1b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze -10.5 99.5 0.5 {NoAI:1b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze 13.5 99.5 3.5 {NoAI:1b}" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:blaze -12.5 99.5 -5.5 {NoAI:1b}" },
+    { "trace": 90, "every": 5, "untilLog": "(blaze died[\\s\\S]*){4}" },
+    { "check": "killed all four", "inLog": "blaze died" },
+    { "check": "none left", "console": "execute in minecraft:the_nether if entity @e[type=blaze,x=0,y=100,z=0,distance=..40]", "expect": "Test failed" },
+    { "check": "only ever hit with the sword", "notInLog": "hit blaze with (?!iron_sword)" }
+  ]
+}

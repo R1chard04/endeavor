@@ -5,6 +5,7 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 import { placeNearby, goNear, pickUp } from './stations.js'
 import { nearestHostile } from './combat.js'
+import { getAshore, inOrOnWater } from './swimming.js'
 import { sleep, waitFor } from '../util.js'
 
 const { goals } = pathfinderPkg
@@ -39,7 +40,7 @@ export function noNightHere (bot) {
 
 /** Why it isn't safe to settle down for the night right now, or null if it is. */
 export function danger (bot) {
-  if (bot.entity.isInWater) return "I'm in the water"
+  if (inOrOnWater(bot)) return "I'm in the water"
   if (bot.entity.isInLava) return "I'm in lava"
   const mob = nearestHostile(bot, DANGER_RANGE)
   if (mob) return `there's a ${mob.name.replace(/_/g, ' ')} nearby`
@@ -83,6 +84,9 @@ export function hasBed (bot) {
 export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
   const nowhere = noNightHere(bot)
   if (nowhere) throw new Error(nowhere)
+  // It used to just refuse, drop its work to try again ten seconds later,
+  // and float there like that all night.
+  await getAshore(bot, { signal, log })
   const why = danger(bot)
   if (why) throw new Error(`I can't go to bed yet: ${why}`)
 
@@ -131,6 +135,7 @@ export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
 export async function shelter (bot, { signal, log = () => {} } = {}) {
   const nowhere = noNightHere(bot)
   if (nowhere) throw new Error(nowhere)
+  await getAshore(bot, { signal, log })
   const spot = findShelterSpot(bot)
   if (!spot) throw new Error("I couldn't find solid ground to dig a shelter in")
   log(`Digging in for the night at ${spot}`)

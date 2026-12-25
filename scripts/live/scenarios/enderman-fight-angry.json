@@ -4,7 +4,7 @@
   "about": "An angry enderman and no boat: Endeavor fights it behind its shield (aiming low, never at its eyes) and wins",
   "steps": [
     {
-      "console": "gamerule mobGriefing false"
+      "console": "gamerule mob_griefing false"
     },
     {
       "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"

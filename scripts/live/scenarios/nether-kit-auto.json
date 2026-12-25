@@ -4,10 +4,11 @@
   "datapack": true,
   "steps": [
     { "console": "difficulty easy" },
-    { "console": "gamerule doMobSpawning false" },
+    { "console": "gamerule spawn_mobs false" },
     { "console": "time set 1000" },
     { "console": "gamemode spectator Tester" },
     { "console": "tp Tester 100.5 -55 95.5" },
+    { "wait": 4, "about": "for the chunks there to load" },
     { "console": "fill 94 -60 94 107 -50 107 minecraft:air" },
     { "console": "tp Endeavor 100.5 -60 100.5" },
     { "console": "clear Endeavor" },

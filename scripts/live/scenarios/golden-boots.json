@@ -3,7 +3,7 @@
   "about": "Golden boots from scratch with stage 5 gear: find gold ore underground, mine it with the iron pickaxe, smelt it, craft the boots",
   "steps": [
     { "console": "difficulty easy" },
-    { "console": "gamerule doMobSpawning false" },
+    { "console": "gamerule spawn_mobs false" },
     { "console": "time set 1000" },
     { "console": "gamemode spectator Tester" },
     { "console": "execute in minecraft:overworld run spreadplayers 40 40 0 8 false Endeavor" },

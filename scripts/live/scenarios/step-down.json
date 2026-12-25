@@ -1,0 +1,20 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Down off a ledge 3 blocks high, then off single steps, with nothing to build with: it walks off them instead of stopping at the edge",
+  "steps": [
+    { "console": "gamemode creative Tester" },
+    { "console": "clear Endeavor" },
+    { "console": "execute in minecraft:the_nether run fill -2 99 -12 2 104 -8 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill -2 99 -7 2 101 -4 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill -2 99 -3 2 100 -1 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run fill -2 99 0 2 99 2 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_nether run tp Tester 0.5 99 10.5" },
+    { "console": "execute in minecraft:the_nether run tp Endeavor 0.5 105 -10.5" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "chat": "!come" },
+    { "trace": 30, "every": 3, "untilLog": "Done: come|couldn't finish|I died" },
+    { "check": "got down", "near": [0.5, 99, 10.5], "within": 4 },
+    { "check": "finished the job", "inLog": "Done: come" }
+  ]
+}

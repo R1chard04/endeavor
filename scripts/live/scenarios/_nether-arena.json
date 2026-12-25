@@ -2,8 +2,8 @@
   "about": "A walled (and roofed: lava drips from the Nether's ceiling) netherrack arena high above the Nether's lava sea, mob spawning off, Endeavor in iron with a sword and shield",
   "steps": [
     { "console": "difficulty easy" },
-    { "console": "gamerule doMobSpawning false" },
-    { "console": "gamerule naturalRegeneration true" },
+    { "console": "gamerule spawn_mobs false" },
+    { "console": "gamerule natural_health_regeneration true" },
     { "console": "gamemode spectator Tester" },
     { "console": "execute in minecraft:the_nether run forceload add -48 -48 48 48" },
     { "console": "execute in minecraft:the_nether run tp Tester 0 112 -18" },

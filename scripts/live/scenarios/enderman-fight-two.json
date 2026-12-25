@@ -4,7 +4,7 @@
   "about": "Two angry endermen at once and no boat: Endeavor fights them both behind its shield and wins",
   "steps": [
     {
-      "console": "gamerule mobGriefing false"
+      "console": "gamerule mob_griefing false"
     },
     {
       "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"

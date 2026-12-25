@@ -4,13 +4,16 @@
 //   node scripts/live/run.mjs --all                        every scenario
 //   node scripts/live/run.mjs --stop                       stop the test servers
 //
+// To run several at once, give each its own servers: ENDEAVOR_LIVE_COPY=1
+// (then 2, 3...) in front of the command, and of --stop.
+//
 // Scenarios are JSON in scripts/live/scenarios/: { "world": "flat" | "normal",
 // "about": "...", "steps": [...] } (steps: see driver.mjs). The server stays
 // up between runs (quicker); Endeavor is restarted for each scenario, so it
 // runs the code as it is now. Exits non-zero if any check failed.
 
 import { spawn } from 'node:child_process'
-import { readFileSync, readdirSync, createWriteStream, cpSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, createWriteStream, cpSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureServer, stopServer, serverDir } from './server.mjs'
@@ -25,7 +28,7 @@ async function startEndeavor (world, port) {
   const logPath = join(serverDir(world), 'endeavor.log')
   const logFile = createWriteStream(logPath, { flags: 'a' })
   // Its own state file (remembered portals...), never the real one in .endeavor/.
-  const env = { ...process.env, MC_PORT: String(port), ENDEAVOR_STATE: join(serverDir(world), 'endeavor-state.json'), ENDEAVOR_LOG: join(serverDir(world), 'endeavor-file.log') }
+  const env = { ...process.env, MC_PORT: String(port), ENDEAVOR_STATE: join(serverDir(world), 'endeavor-state.json'), ENDEAVOR_LOG: join(serverDir(world), 'endeavor-file.log'), ENDEAVOR_DEBUG_FIGHT: '1' }
   const child = spawn(process.execPath, ['src/index.js'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.pipe(logFile)
   child.stderr.pipe(logFile)
@@ -45,6 +48,8 @@ async function runScenario (name) {
   const { port } = await ensureServer(scenario.world)
   // "datapack": true puts Endeavor's data pack (datapack/endeavor) in the test world; the scenario reloads.
   if (scenario.datapack) cpSync(join(repo, 'datapack', 'endeavor'), join(serverDir(scenario.world), 'world', 'datapacks', 'endeavor'), { recursive: true })
+  // It starts out remembering no places, not ones from the last scenario (or "state": what it remembers).
+  writeFileSync(join(serverDir(scenario.world), 'endeavor-state.json'), JSON.stringify(scenario.state ?? {}))
   const { child, logPath } = await startEndeavor(scenario.world, port)
   try {
     const steps = [...setup, ...(setup.length ? [{ markLog: true }] : []), ...scenario.steps]

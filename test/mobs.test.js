@@ -119,7 +119,9 @@ test("a calm zombified piglin by the target is a bystander: don't sweep onto it"
 })
 
 test('swings short of full strength (no sweep) with a bystander beside the target', async () => {
+  let did
   const swingTimes = async (withBystander) => {
+    did = []
     const target = mob('magma_cube', 2)
     const mobs = withBystander ? [target, mob('zombified_piglin', 3)] : [target]
     const bot = fakeBot({ mobs })
@@ -127,7 +129,8 @@ test('swings short of full strength (no sweep) with a bystander beside the targe
     Object.assign(bot, {
       pathfinder: { setGoal () {} },
       lookAt: async () => {},
-      attack: () => { times.push(Date.now()); if (times.length >= 4) target.isValid = false },
+      attack: () => { did.push('hit'); times.push(Date.now()); if (times.length >= 4) target.isValid = false },
+      swingArm: () => did.push('air'),
       activateItem () {},
       deactivateItem () {},
       blockAt: () => ({ name: 'air' }),
@@ -142,6 +145,7 @@ test('swings short of full strength (no sweep) with a bystander beside the targe
   const short = await swingTimes(true)
   assert.ok(full >= 195, `full-strength swings every ${full.toFixed(0)}ms`)
   assert.ok(short < 180, `short swings every ${short.toFixed(0)}ms`)
+  assert.equal(did[0], 'air', 'the first one, fully charged, is not at the target')
 })
 
 test('a ghast about to fire, and its fireball coming at us', () => {
@@ -177,4 +181,13 @@ test('no water in the Nether: no pouring it, no making obsidian with it', async 
   bot.findBlock = () => ({ position: new Vec3(3, 63, 0) })
   assert.equal(canCastObsidian(bot), false)
   assert.equal(waterWorks(fakeBot({ dimension: 'overworld' })), true)
+})
+
+test('a baby zombified piglin that has turned on us is a threat (it killed the bot, which never hit back)', () => {
+  const bot = fakeBot()
+  const baby = mob('zombified_piglin', 1, { baby: true })
+  assert.equal(isThreat(bot, baby), false, 'left alone, it leaves us alone')
+  bot.entities = { [baby.id]: baby }
+  hurtBy(bot, baby)
+  assert.equal(isThreat(bot, baby), true)
 })

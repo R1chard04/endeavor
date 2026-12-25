@@ -17,6 +17,7 @@
 //   { "check": "got rods", "chat": "!inv", "expect": "Blaze Rod" }  Endeavor's reply matches
 //   { "check": "no angry piglins", "console": "execute if entity ...", "expect": "Test failed" }
 //   { "check": "arrived", "near": [0, 64, 0], "within": 3 }       Endeavor is this close
+//   { "check": "got away", "farFrom": [0, 64, 0], "atLeast": 30 } Endeavor is at least this far off
 //   { "check": "kept calm", "notInLog": "fight zombified_piglin" }  Endeavor's log has no such line (this run)
 //   { "check": "defended", "inLog": "shield from ghast|hit back" }  ...or has one
 //   { "check": "never fell", "neverBelow": 98.5 }                   Endeavor's lowest height since the last markLog
@@ -34,6 +35,7 @@ export async function runSteps ({ world, port, steps, version, endeavorLog, log 
   const endeavorSaid = () => endeavorLog ? readFileSync(endeavorLog, 'utf8').slice(logStart) : ''
   const started = Date.now()
   const stamp = () => `[+${((Date.now() - started) / 1000).toFixed(0).padStart(4)}s]`
+  const consoleStart = serverLog(world).length
   const heard = []
   const results = []
   const bot = mineflayer.createBot({ host: '127.0.0.1', port, username: 'Tester', version, auth: 'offline' })
@@ -134,6 +136,10 @@ export async function runSteps ({ world, port, steps, version, endeavorLog, log 
       record(step.check, step.inLog ? Boolean(line) : !line, line?.trim() ?? `no line matching /${re.source}/`)
     } else if (step.neverBelow !== undefined) {
       record(step.check, lowest >= step.neverBelow, lowestAt ? `lowest ${lowest.toFixed(1)}, at ${lowestAt.x.toFixed(1)} ${lowestAt.z.toFixed(1)}` : 'never seen')
+    } else if (step.farFrom) {
+      const e = endeavor()
+      const d = e ? e.position.distanceTo(new Vec3(...step.farFrom)) : 0
+      record(step.check, d >= step.atLeast, `${d.toFixed(1)} blocks away, needs ${step.atLeast}`)
     } else if (step.near) {
       const e = endeavor()
       const d = e ? e.position.distanceTo(new Vec3(...step.near)) : Infinity
@@ -141,6 +147,10 @@ export async function runSteps ({ world, port, steps, version, endeavorLog, log 
     }
   }
   clearInterval(sampler)
+  // A setup command the server didn't understand (a renamed game rule, say)
+  // means the test wasn't what it says it is: fail, don't carry on quietly.
+  const rejected = serverLog(world, consoleStart).lines.filter((l) => /<--\[HERE\]|That position is not loaded/.test(l)).map((l) => l.replace(/^.*?INFO\]: /, ''))
+  if (rejected.length > 0) record('the server carried out every console command', false, [...new Set(rejected)].join(' | '))
   bot.quit()
   return results
 }
