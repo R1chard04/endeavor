@@ -22,6 +22,7 @@ const CHASE_KEEP_MS = 1000 // ...then follow that a while, before looking where 
 const OFF_THE_START = 1.2 // blocks from where a plan begins: too far to follow it
 const MAX_RESTARTS = 3 // (pushed about by a current, say: then make do)
 const ENDED_SHORT_TICKS = 4 // a route's done, but we're not there: plan again
+const LANDING_TICKS = 25 // a jump takes 12, and a drop we'd planned not much more
 const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint']
 
 /** mineflayer-pathfinder, as a mineflayer plugin, with the above seen to. */
@@ -59,8 +60,12 @@ function keepToRoutes (bot) {
   let keepUntil = 0 // chasing: don't plan again before this
   const patient = new WeakSet() // goals made to wait for that
 
+  let steps = [] // the route we're on (the pathfinder takes steps off the front as it goes)
+  let landing = null // cut off in mid-air: the step we were on our way to, and for how long
+
   const setGoal = finder.setGoal
   finder.setGoal = (newGoal, isDynamic = false) => {
+    if (inTheAir() && steps[0] && !landing) landing = { to: steps[0], ticks: 0 }
     if (newGoal !== goal) restarts = 0
     goal = newGoal ?? null
     dynamic = isDynamic
@@ -73,11 +78,14 @@ function keepToRoutes (bot) {
   }
   // It starts its plan over each time what it's after has moved. If that takes
   // longer to plan than the mob takes to move a block, it never sets off.
+  // (Nor in mid-air: it let go of the keys halfway through a jump over a
+  // corner, and fell 8 blocks.)
+  const inTheAir = () => bot.entity.onGround === false && !bot.entity.isInWater
   const waitForPlan = (to) => {
     if (patient.has(to)) return
     patient.add(to)
     const hasChanged = to.hasChanged.bind(to)
-    to.hasChanged = () => status !== 'partial' && Date.now() >= keepUntil && hasChanged()
+    to.hasChanged = () => status !== 'partial' && Date.now() >= keepUntil && !inTheAir() && hasChanged()
   }
   bot.on('goal_reached', () => { if (!dynamic) goal = null })
   bot.on('path_stop', () => { goal = null })
@@ -96,6 +104,7 @@ function keepToRoutes (bot) {
     const tookAWhile = status === 'partial'
     status = results.status
     idleTicks = 0
+    steps = results.path
     toDig = new Set()
     toBuild = new Set()
     if (results.status === 'partial') return wait(results)
@@ -122,6 +131,22 @@ function keepToRoutes (bot) {
     results.path.length = 0
     for (const k of KEYS) if (bot.getControlState(k)) bot.setControlState(k, false)
   }
+
+  // A walk that's called off (time's up, a fight, another goal) lets go of the
+  // keys at once. Halfway through a jump that was a fall into whatever it was
+  // jumping over: lava, once. So come down where the step was going first.
+  bot.on('physicsTick', () => {
+    if (!landing) return
+    const { position: p, onGround, isInWater, isInLava } = bot.entity
+    const dx = landing.to.x - p.x
+    const dz = landing.to.z - p.z
+    const over = onGround || isInWater || isInLava || ++landing.ticks > LANDING_TICKS || Math.hypot(dx, dz) > 2
+    if (over) landing = null
+    if (over && finder.isMoving()) return // on its new way
+    const there = Math.hypot(dx, dz) < 0.15
+    if (!over && !there) bot.look(Math.atan2(-dx, -dz), 0, true)
+    bot.setControlState('forward', !over && !there)
+  })
 
   // It leans out backwards to put a block down in front of an edge. If the
   // block came down while it wasn't quite in place, "back" stayed pressed, and

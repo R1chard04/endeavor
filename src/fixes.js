@@ -146,7 +146,7 @@ export function fixBlockSearch (bot) {
     }
     const from = (options.point ?? bot.entity.position).floored()
     const maxDistance = options.maxDistance ?? 16
-    const count = options.count ?? 1
+    const count = Math.ceil(options.count ?? 1) // (a fraction crashed it)
     let found = []
     for (const { section, corner, atLeast } of sectionsWith(bot, states, from, maxDistance)) {
       if (found.length >= count) {

@@ -9,6 +9,8 @@
     { "console": "execute in minecraft:the_nether run tp Tester 0 112 -18" },
     { "wait": 4 },
     { "console": "execute in minecraft:the_nether run kill @e[type=!player,distance=..64,x=0,y=100,z=0]" },
+    { "wait": 2, "about": "until they have dropped what they drop: old pearls it would pick up instead of hunting" },
+    { "console": "kill @e[type=minecraft:item]" },
     { "console": "execute in minecraft:the_nether run fill -24 99 -24 24 116 0 minecraft:air" },
     { "console": "execute in minecraft:the_nether run fill -24 99 1 24 116 24 minecraft:air" },
     { "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:netherrack" },

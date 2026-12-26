@@ -7,6 +7,7 @@ import { Vec3 } from 'vec3'
 const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
 const CARDINALS = [{ x: -1, z: 0 }, { x: 1, z: 0 }, { x: 0, z: -1 }, { x: 0, z: 1 }]
+const BUILD_BY_SPAWNER_COST = 20 // (on top of PLACE_COST)
 const PLACE_COST = 3 // a step costs 1; swimming one, 2
 const CURRENT_COST = 3 // extra, for a step through flowing water
 // (The pathfinder's maxDropDown counts down to the block it lands on, so a
@@ -70,8 +71,23 @@ export const SCAFFOLDING = [
   'tuff', 'cobblestone', 'blackstone', 'sandstone', 'stone', 'deepslate'
 ]
 
+/**
+ * Build near this spot only if there's no other way: a blaze spawner makes
+ * more of them for as long as we're within range, and building takes time.
+ */
+export function noBuildingNear (bot, spot, radius) {
+  if (bot.pathfinder?.movements) bot.pathfinder.movements.keepClear = { spot, radius }
+}
+
+/** Are we (or is `pos`) within range of the spawner we know of? */
+export function inSpawnerRange (bot, pos = bot.entity.position, margin = 0) {
+  const area = bot.pathfinder?.movements?.keepClear
+  return Boolean(area) && bot.game.dimension === 'the_nether' && area.spot.distanceTo(pos) <= area.radius + margin
+}
+
 export function createMovements (bot) {
   const movements = new Movements(bot)
+  movements.exclusionAreasPlace.push((block) => (block?.position && inSpawnerRange(bot, block.position) ? BUILD_BY_SPAWNER_COST : 0))
   movements.allowParkour = false // fewer falls into ravines
   // No sprinting either. With it the pathfinder sprint-jumps wherever its
   // physics guess says it'll land: in play it hopped about like it was trying
@@ -184,16 +200,22 @@ export function createMovements (bot) {
     for (let y = Math.min(node.y, move.y); y <= top; y++) if (isLava(move.x, y, node.z) || isLava(node.x, y, move.z)) return true
     return false
   }
-  // A level diagonal step with nothing under either side of the corner: we
-  // sneak along drops like that (guardEdges), and sneaking you can't get
-  // across. It hung there until the pathfinder gave up on the step.
+  // A diagonal step, level or up, with a drop on one side of the corner, and
+  // a drop or a wall on the other. Level: we sneak along drops like that
+  // (guardEdges), and sneaking you can't get across, or squeeze past the wall.
+  // It hung there until the pathfinder gave up on the step, and then planned
+  // the same one again (seen live: a minute and a half in one spot). Up: it
+  // jumps against the wall, over the drop, and only just makes it if nothing
+  // disturbs it (two falls, one of them into lava).
   const overOpenCorner = (node, move) => {
-    if (node.x === move.x || node.z === move.z || node.y !== move.y) return false
+    if (node.x === move.x || node.z === move.z || move.y < node.y) return false
     const open = (x, z) => {
       for (let down = 1; down < DANGEROUS_DROP; down++) if (movements.getBlock({ x, y: node.y - down, z }, 0, 0, 0).physical) return false
       return true
     }
-    return open(move.x, node.z) && open(node.x, move.z)
+    const wall = (x, z) => [move.y, move.y + 1].some((y) => movements.getBlock({ x, y, z }, 0, 0, 0).physical && !move.toBreak.some((b) => b.x === x && b.y === y && b.z === z))
+    const drops = [open(move.x, node.z), open(node.x, move.z)]
+    return (drops[0] || drops[1]) && (drops[0] || wall(move.x, node.z)) && (drops[1] || wall(node.x, move.z))
   }
   const neighborsOf = (node) => {
     // At the top of its bob a floating bot's feet are in the air above the

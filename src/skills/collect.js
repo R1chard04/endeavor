@@ -8,6 +8,7 @@ import { castObsidian, castRatherThanMine, lavaOnlyBelow, mineObsidianOverLava }
 import { fillBucket, findStillWater } from './buckets.js'
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { at, whereTo } from '../util.js'
 
 const { goals } = pathfinderPkg
 
@@ -205,7 +206,7 @@ async function goDown (bot, y, signal) {
  */
 export async function approach (bot, target, { signal, log = () => {}, near = FAR / 2, timeLimit = APPROACH_TIME_LIMIT_MS } = {}) {
   const until = Date.now() + timeLimit
-  log(`Digging toward ${target}`)
+  if (bot.entity.position.distanceTo(target) > near) log(`Digging toward ${at(target)}: I'm at ${at(bot.entity.position)}, it's ${whereTo(bot.entity.position, target)}`)
   while (bot.entity.position.distanceTo(target) > near) {
     signal?.throwIfAborted()
     if (Date.now() > until) throw new Error('it was taking too long')
@@ -231,7 +232,7 @@ export async function approach (bot, target, { signal, log = () => {}, near = FA
         break
       }
     }
-    if (!moved) throw new Error(`I couldn't dig my way any closer to ${target}`)
+    if (!moved) throw new Error(`I couldn't dig my way any closer to ${at(target)} (I'm at ${at(bot.entity.position)}, and it's ${whereTo(bot.entity.position, target)})`)
   }
 }
 

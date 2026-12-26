@@ -23,11 +23,12 @@ export function logFights (bot, log) {
 
 const TICKS_KEPT = 30 // a second and a half
 const LONG_FALL = 3 // more than this hurts
+const STILL_TICKS = 80 // four seconds in the same spot, partway along a route
 const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']
 
 /**
- * Like a plane's flight recorder: after a fall that hurts, or getting into
- * lava, log what led up to it (where it was each tick, the keys it pressed,
+ * Like a plane's flight recorder: after a fall that hurts, getting into
+ * lava, or coming to a stop partway along a route, log what led up to it (where it was each tick, the keys it pressed,
  * its route, and the blocks that changed around it).
  */
 export function recordAccidents (bot, log) {
@@ -50,6 +51,21 @@ export function recordAccidents (bot, log) {
     if (!before || !after || before.type === after.type || !bot.entity || after.position.distanceTo(bot.entity.position) > 5) return
     events.push(`${at(after.position)} ${before.name} -> ${after.name}`)
   })
+  // Standing still with steps of a route left to take.
+  let stillAt = null
+  let stillTicks = 0
+  const watchForStops = () => {
+    const p = bot.entity.position
+    if (!bot.pathfinder?.goal || !route.length || !stillAt || stillAt.distanceTo(p) > 0.05) {
+      stillAt = p.clone()
+      stillTicks = 0
+      return
+    }
+    if (++stillTicks !== STILL_TICKS) return
+    const finder = bot.pathfinder
+    const near = [-1, 0, 1].map((dy) => [-1, 0, 1].map((dz) => [-1, 0, 1].map((dx) => bot.blockAt(p.offset(dx, dy, dz))?.name ?? '?').join(',')).join(' / ')).join(' || ')
+    report(`standing still at ${p}, goal ${finder.goal.constructor.name}${finder.isBuilding() ? ', building' : ''}${finder.isMining() ? ', digging' : ''}, looking ${bot.entity.yaw.toFixed(2)},${bot.entity.pitch.toFixed(2)}, holding ${bot.heldItem?.name}; route: ${steps(route)}; blocks by y, z, x: ${near}`)
+  }
   const report = (what) => {
     log(`accident: ${what}`)
     for (const t of ticks) log(`accident:   ${t}`)
@@ -60,6 +76,7 @@ export function recordAccidents (bot, log) {
     const { position: p, onGround, isInWater } = bot.entity
     const isInLava = touchesLava(bot)
     const keys = KEYS.filter((key) => bot.getControlState(key)).join('+') || '-'
+    watchForStops()
     ticks.push(`${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)} ${onGround ? 'ground' : 'air'} ${keys} next ${steps(route, 1) || '-'}${events.length ? ` | ${events.join(' | ')}` : ''}`)
     events = []
     if (ticks.length > TICKS_KEPT) ticks.shift()

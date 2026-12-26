@@ -10,7 +10,7 @@ import { Vec3 } from 'vec3'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
-const { findBlazeSpawner, leaveSpawner } = await import('../src/nether/blaze.js')
+const { findBlazeSpawner, leaveSpawner, goToSpawner } = await import('../src/nether/blaze.js')
 const { scoutFor, startHeading } = await import('../src/nether/scout.js')
 const { isLeftAlone } = await import('../src/skills/mobs.js')
 const { rememberPlace, recallPlace } = await import('../src/nether/travel.js')
@@ -106,4 +106,49 @@ test('blocked while scouting, it tries all four ways before giving up', async ()
   await assert.rejects(scoutFor(bot, () => null, { what: 'a way out', awayFrom: new Vec3(-5, 70, 0) }), /can't get anywhere/)
   assert.deepEqual(ways.slice(0, 4), ['1,0', '0,1', '0,-1', '-1,0'])
   assert.equal(new Set(ways.slice(4)).size, 4)
+})
+
+// Getting to the spawner: a world of netherrack to dig for blocks.
+function minerBot (position, blocks) {
+  const bot = fakeBot()
+  const netherrack = registry.blocksByName.netherrack.id
+  bot.entity = { position }
+  bot.did = []
+  bot.blocks = blocks
+  bot.inventory = { items: () => (bot.blocks > 0 ? [{ name: 'netherrack', count: bot.blocks }] : []) }
+  bot.findBlocks = ({ matching, count }) => (matching === netherrack ? Array.from({ length: count }, (_, i) => new Vec3(i, 60, 0)) : [])
+  bot.blockAt = (pos) => ({ name: 'netherrack', type: netherrack, boundingBox: 'block', position: pos })
+  bot.collectBlock = { collect: async (found) => { bot.did.push(`dig ${bot.entity.position.distanceTo(SPAWNER).toFixed(0)} off`); bot.blocks += found.length } }
+  bot.pathfinder = {
+    movements: { safeToBreak: () => true, keepClear: { spot: SPAWNER, radius: 16 } },
+    setGoal () {},
+    goto: async (goal) => {
+      const away = goal.isEnd(new Vec3(500, 70, 0)) // (get clear of it) or go there
+      const left = goal.left ?? 1
+      bot.entity.position = away ? SPAWNER.offset(21, 0, 0) : SPAWNER.offset(left, 0, 0)
+      bot.did.push(away ? 'back off' : `go to ${left.toFixed(0)} off`)
+    }
+  }
+  return bot
+}
+const SPAWNER = new Vec3(0, 70, 0)
+
+test('gets its blocks well away from the spawner, before going up to it', async () => {
+  const bot = minerBot(new Vec3(100, 70, 0), 30)
+  await goToSpawner(bot, SPAWNER, { log () {} })
+  const dug = bot.did.filter((d) => d.startsWith('dig'))
+  assert.deepEqual(dug, ['dig 100 off'], bot.did.join(', '))
+  assert.equal(bot.did.at(-1), 'go to 1 off')
+})
+
+test("within the spawner's range: no digging for blocks, unless it's out of them, and then away from it", async () => {
+  const some = minerBot(new Vec3(8, 70, 0), 12)
+  await goToSpawner(some, SPAWNER, { log () {} })
+  assert.deepEqual(some.did, ['go to 1 off'])
+  const near = minerBot(new Vec3(38, 70, 0), 12)
+  await goToSpawner(near, SPAWNER, { log () {} })
+  assert.deepEqual(near.did, ['dig 38 off', 'go to 1 off'], 'close, but out of its range: now is the time')
+  const none = minerBot(new Vec3(8, 70, 0), 0)
+  await goToSpawner(none, SPAWNER, { log () {} })
+  assert.deepEqual(none.did, ['back off', 'dig 21 off', 'go to 1 off'])
 })

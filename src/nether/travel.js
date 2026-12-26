@@ -9,7 +9,9 @@ import { Vec3 } from 'vec3'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { waitFor, sleep } from '../util.js'
+import { waitFor, sleep, at, whereTo } from '../util.js'
+import { journeyTo } from '../skills/journey.js'
+import { approach } from '../skills/collect.js'
 
 const { goals } = pathfinderPkg
 const STATE_FILE = process.env.ENDEAVOR_STATE ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.endeavor', 'state.json')
@@ -65,10 +67,17 @@ export function recallPlace (bot, name) {
   return p ? new Vec3(p.x, p.y, p.z) : null
 }
 
-/** A portal block to go through: the nearest one in sight, else the one we remember here. */
+/**
+ * A portal block to go through: the nearest one in sight, else the one we
+ * remember here. Always the bottom one, that we can stand in: coming from
+ * above, the nearest was the top one, and the bot stood up on the frame
+ * waiting for it to work.
+ */
 export function findPortal (bot) {
-  const block = bot.findBlock({ matching: bot.registry.blocksByName.nether_portal.id, maxDistance: PORTAL_SEARCH })
-  return block?.position ?? rememberedPortal(bot)
+  const id = bot.registry.blocksByName.nether_portal.id
+  let spot = bot.findBlock({ matching: id, maxDistance: PORTAL_SEARCH })?.position ?? rememberedPortal(bot)
+  while (spot && bot.blockAt(spot.offset(0, -1, 0))?.type === id) spot = spot.offset(0, -1, 0)
+  return spot
 }
 
 /**
@@ -76,17 +85,19 @@ export function findPortal (bot) {
  * dimension we're in then. Steps out of the portal at once on arrival (left
  * standing in it, the bot would be sent straight back).
  */
-export async function travelThroughPortal (bot, { signal, log = () => {}, timeLimit = TRAVEL_TIME_LIMIT_MS } = {}) {
-  const portal = findPortal(bot)
+export async function travelThroughPortal (bot, { signal, log = () => {}, say = log, timeLimit = TRAVEL_TIME_LIMIT_MS } = {}) {
+  let portal = findPortal(bot)
   if (!portal) throw new Error("I can't find a Nether portal")
   const from = bot.game.dimension
-  log(`Going through the portal at ${portal}`)
+  await journeyTo(bot, portal, { what: 'the portal', signal, log, say })
+  portal = findPortal(bot) // (we may only have remembered roughly where it was)
+  log(`Going through the portal at ${at(portal)}, ${whereTo(bot.entity.position, portal)}`)
   rememberPortal(bot, portal)
-  await bot.pathfinder.goto(new goals.GoalNear(portal.x, portal.y, portal.z, 2))
+  await reachPortal(bot, portal, { signal, log })
   // Into the portal block itself (it has no collision, so just walk in).
   bot.pathfinder.setGoal(new goals.GoalBlock(portal.x, portal.y, portal.z))
   try {
-    if (!(await waitFor(bot, () => bot.game.dimension !== from, timeLimit))) {
+    if (!(await waitFor(bot, () => bot.game.dimension !== from, timeLimit, signal))) {
       throw new Error("The portal didn't take me anywhere")
     }
   } finally {
@@ -100,6 +111,20 @@ export async function travelThroughPortal (bot, { signal, log = () => {}, timeLi
   log(`Arrived in ${bot.game.dimension} at ${arrived}`)
   await stepOutOfPortal(bot)
   return bot.game.dimension
+}
+
+// The last bit: the pathfinder, or if it can't work out the whole way (a
+// portal deep underground), dig toward it a few blocks at a time first.
+async function reachPortal (bot, portal, { signal, log }) {
+  const goal = new goals.GoalNear(portal.x, portal.y, portal.z, 2)
+  try {
+    return await bot.pathfinder.goto(goal)
+  } catch (err) {
+    signal?.throwIfAborted()
+    if (err.name !== 'Timeout' && err.name !== 'NoPath') throw err
+  }
+  await approach(bot, portal, { signal, log, near: 6 })
+  await bot.pathfinder.goto(goal)
 }
 
 // Out of the portal onto solid ground beside it.

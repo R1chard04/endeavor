@@ -2,8 +2,10 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
-import { sleep } from '../util.js'
+import { sleep, at, whereTo } from '../util.js'
 import { reachableInWater } from './swimming.js'
+import { hideFrom } from './hide.js'
+import { canTakeCover } from './blocks.js'
 import { alwaysHostile, isThreat, isNeutral, isDying, isGone, worthChasing, bystandersNear, blazeCharging } from './mobs.js'
 
 const { goals } = pathfinderPkg
@@ -48,11 +50,22 @@ export const FLIER_HEIGHT = 3 // feet above ours: higher than this we can't reac
 // box more than once.
 export const HOLD_UNTIL_HEALTH = 14
 export const HOLD_UNTIL_HEALTH_BURNING = 16
+// With too few blocks to wall ourselves in, fight on for longer: backing off
+// from a blaze right beside us, it only got shot in the back.
+export const HOLD_WITHOUT_COVER = 9
 const STALEMATE_MS = 8000
+// Nothing we can get at (over a drop, too high up) for this long: hide from
+// them instead of standing there behind the shield...
+const STANDOFF_MS = 2000
+const FACE_SHOOTER_WITHIN = 14 // blocks
+const LAND_MS = 1000 // a jump takes about half a second
+const MAX_HIDES = 2 // ...and after this many times, leave them be
+const TRY_AGAIN_MS = 6000 // it moves about: look for a way to one again after this
 const CHARGE_MS = 3000 // a blaze glows this long before it fires...
 const FACE_SHOOTER_AFTER_MS = 2000 // ...so turn the shield to it after this
 const FIREBALL_WATCH = 10 // blocks: turn to face a fireball coming at us from this close
 const FIREBALL_LANDING = 4 // ...or, while pressing on, this close
+const NOTE_EVERY_MS = 1000
 const DEFEND_MAX_MS = 2500 // facing shots this long without a break...
 const PRESS_MS = 1500 // ...then press on for this long
 
@@ -99,6 +112,7 @@ export async function attack (bot, entity, {
   noRouteMs = NO_ROUTE_MS,
   swingEveryMs = SWING_EVERY_MS,
   tickMs = TICK_MS,
+  log = () => {},
   provoke = false // for going after a neutral mob on purpose (endermen, for pearls)
 } = {}) {
   if (!reachableInWater(bot, entity)) return false
@@ -110,7 +124,7 @@ export async function attack (bot, entity, {
   // cobblestone.) A weapon only just in hand has to charge up first.
   const draw = async () => { if (await equipWeapon(bot)) lastSwing = Date.now() }
   await draw()
-  if (FLIERS.has(entity.name)) return fightFliers(bot, entity, { signal, giveUpAfterMs: Math.max(giveUpAfterMs, 60_000), swingEveryMs, tickMs, lastSwing })
+  if (FLIERS.has(entity.name)) return fightFliers(bot, entity, { signal, giveUpAfterMs: Math.max(giveUpAfterMs, 60_000), swingEveryMs, tickMs, lastSwing, log })
   // "Can't get there" has to come from the pathfinder, not from how fast
   // we're closing in: a slow approach (shield raised, a skeleton backing off)
   // looks just like a dead end otherwise.
@@ -273,7 +287,8 @@ export async function escapeCreeper (bot, creeper, { signal } = {}) {
  */
 export async function fightFliers (bot, first, {
   signal, giveUpAfterMs = 60_000, swingEveryMs = SWING_EVERY_MS, tickMs = TICK_MS, noRouteMs = NO_ROUTE_MS,
-  lastSwing = 0 // (or when the weapon came to hand)
+  lastSwing = 0, // (or when the weapon came to hand)
+  log = () => {}
 } = {}) {
   bot.pathfinder.setGoal(null)
   const useShield = holdingShield(bot)
@@ -296,8 +311,14 @@ export async function fightFliers (bot, first, {
     following = mob
     bot.pathfinder.setGoal(mob ? new GoalBelow(mob, 1) : null, Boolean(mob))
   }
-  const gettable = (mob) => mob.position.y - bot.entity.position.y <= FLIER_HEIGHT &&
-    !(noRoute.has(mob.id) && Date.now() - noRoute.get(mob.id) > noRouteMs)
+  const gettable = (mob) => {
+    if (Date.now() - noRoute.get(mob.id) > noRouteMs + TRY_AGAIN_MS) noRoute.delete(mob.id)
+    return mob.position.y - bot.entity.position.y <= FLIER_HEIGHT &&
+      !(noRoute.has(mob.id) && Date.now() - noRoute.get(mob.id) > noRouteMs)
+  }
+  let standoffSince = null
+  let hides = 0
+  let landingSince = Date.now() // when we were last on the ground
   bot.on('path_update', onPath)
   const started = Date.now()
   const draw = async () => { if (await equipWeapon(bot)) lastSwing = Date.now() } // (as in attack)
@@ -312,9 +333,24 @@ export async function fightFliers (bot, first, {
   let defendingSince = null // facing shots, without a break, since then
   let pressUntil = 0 // ...and so pressing on, regardless, until then
   const seen = new Map() // fireball id -> where it was last tick
+  // Say what we're up to when that changes (from outside it can look like it's just standing there).
+  let doing = null
+  let saidAt = 0
+  const note = (what, mob, why = '') => {
+    if (doing === `${what} ${mob.id}` || Date.now() - saidAt < NOTE_EVERY_MS) return
+    doing = `${what} ${mob.id}`
+    saidAt = Date.now()
+    log(`${what} at ${at(mob.position)}, ${whereTo(bot.entity.position, mob.position)}${why} (I'm at ${at(bot.entity.position)}, health ${Math.round(bot.health)})`)
+  }
   try {
     while (Date.now() - started < giveUpAfterMs && bot.health > coverAt(bot) && Date.now() - progressAt < STALEMATE_MS) {
       signal?.throwIfAborted()
+      // Halfway through a jump on the way to one: land first.
+      if (following && bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - landingSince < LAND_MS) {
+        await sleep(tickMs, signal)
+        continue
+      }
+      landingSince = bot.entity.onGround === false ? landingSince : Date.now()
       // Stick with the one we're after while we can get at it; else the nearest we can; else the nearest.
       const fliers = fliersNear(bot)
       for (const f of fliers) {
@@ -336,6 +372,19 @@ export async function fightFliers (bot, first, {
         continue
       }
       quietSince = null
+      // None we can get at? Out of their sight they come closer, or lose interest.
+      if (gettable(target) || reachTo(bot, target) <= FLIER_REACH) standoffSince = null
+      else standoffSince ??= Date.now()
+      if (standoffSince && Date.now() - standoffSince > STANDOFF_MS) {
+        if (hides++ >= MAX_HIDES) break
+        note("Can't get to the blaze: getting out of its sight", target, target.position.y - bot.entity.position.y > FLIER_HEIGHT ? ', too high up' : ', no way there')
+        follow(null)
+        raise(false)
+        await hideFrom(bot, fliers, { signal })
+        standoffSince = progressAt = Date.now()
+        closest = Infinity
+        continue
+      }
       const aim = target.position.offset(0, target.height * 0.5, 0)
       const reach = reachTo(bot, target)
       // Something about to hit us comes next: a fireball on its way, or
@@ -351,12 +400,14 @@ export async function fightFliers (bot, first, {
       const fireball = incoming(bot, seen, pressing ? FIREBALL_LANDING : FIREBALL_WATCH)
       const danger = canSwing ? null : fireball ?? (pressing ? null : aboutToFire(bot, fliers, target, chargedSince))
       if (danger) {
-        progressAt = Date.now()
+        // (Only blocking shots from ones we can't get to, we're getting nowhere.)
+        if (!standoffSince) progressAt = Date.now()
         defendingSince ??= Date.now()
         if (Date.now() - defendingSince > DEFEND_MAX_MS) {
           pressUntil = Date.now() + PRESS_MS
           defendingSince = null
         }
+        note(danger === fireball ? 'Shield up: a fireball' : 'Shield up: a blaze about to fire', danger)
         follow(null)
         raise(true)
         await bot.lookAt(danger.position, true)
@@ -370,6 +421,7 @@ export async function fightFliers (bot, first, {
         progressAt = Date.now()
       }
       if (reach <= FLIER_REACH) {
+        note('Hitting the blaze', target)
         follow(null)
         await bot.lookAt(aim, true)
         await draw()
@@ -384,6 +436,7 @@ export async function fightFliers (bot, first, {
         raise(true)
         if (reach <= DRAW_WITHIN && !handsBusy(bot)) await draw()
         if (gettable(target)) {
+          note('Going for the blaze', target)
           follow(target) // the pathfinder turns us toward it as we go, so the shield faces it
         } else {
           follow(null)
@@ -392,6 +445,9 @@ export async function fightFliers (bot, first, {
       }
       await sleep(tickMs, signal)
     }
+    const stuck = hides > MAX_HIDES || Date.now() - progressAt >= STALEMATE_MS
+    const over = bot.health <= coverAt(bot) ? `health ${Math.round(bot.health)}: time to heal` : stuck && "getting nowhere: can't get to any of them"
+    if (over) log(`Broke off the blaze fight at ${at(bot.entity.position)}, ${over}`)
   } finally {
     bot.removeListener('path_update', onPath)
     if (following) bot.pathfinder.setGoal(null)
@@ -400,9 +456,13 @@ export async function fightFliers (bot, first, {
   return isGone(bot, first)
 }
 
-// A blaze that isn't the one we're after and is about to fire: the one closest to it.
+// A blaze that isn't the one we're after and is about to fire: the one closest
+// to it. (Not one far off: they aim badly from there, and it stopped and put
+// its shield up for each of them, 25 blocks away. A shot that does come at us
+// it still turns to.)
 function aboutToFire (bot, fliers, target, chargedSince) {
-  const soonest = fliers.filter((f) => f !== target && chargedSince.has(f.id) && Date.now() - chargedSince.get(f.id) >= FACE_SHOOTER_AFTER_MS)
+  const soonest = fliers.filter((f) => f !== target && chargedSince.has(f.id) && Date.now() - chargedSince.get(f.id) >= FACE_SHOOTER_AFTER_MS &&
+    f.position.distanceTo(bot.entity.position) <= FACE_SHOOTER_WITHIN)
     .sort((a, b) => chargedSince.get(a.id) - chargedSince.get(b.id))
   return soonest[0] ?? null
 }
@@ -426,8 +486,9 @@ function incoming (bot, seen, range = FIREBALL_WATCH) {
   return found
 }
 
-/** The health to stop fighting fliers at and wall ourselves in: higher while on fire (it keeps burning). */
+/** The health to stop fighting fliers at and wall ourselves in: higher while on fire (it keeps burning), lower if we can't. */
 export function coverAt (bot) {
+  if (!canTakeCover(bot)) return HOLD_WITHOUT_COVER
   const flags = bot.entity?.metadata?.[0]
   const burning = typeof flags === 'number' && (flags & 0x01) !== 0
   return burning ? HOLD_UNTIL_HEALTH_BURNING : HOLD_UNTIL_HEALTH

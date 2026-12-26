@@ -181,6 +181,40 @@ test('after a mob that keeps moving, it still sets off (its plan started over ea
   assert.ok(bot.entity.position.x > 3, `got to ${bot.entity.position.x}`)
 })
 
+test('after a mob that moves while it is in mid-air, it lands first (it let go of the keys halfway through a jump, and fell 8 blocks)', async () => {
+  const bot = walker((p) => (p.y < (p.x >= 3 ? 65 : 64) ? 'netherrack' : 'air'), new Vec3(0.5, 64, 0.5)) // a step up at x = 3
+  const mob = { position: new Vec3(12.5, 65, 0.5), isValid: true }
+  const dropped = []
+  bot.on('path_reset', (reason) => dropped.push({ reason, onGround: bot.entity.onGround }))
+  bot.pathfinder.setGoal(new goals.GoalFollow(mob, 1.5), true)
+  let jumped = false
+  for (let i = 0; i < 80; i++) {
+    mob.position.z += i % 8 < 4 ? 1 : -1
+    await bot.tick()
+    jumped ||= !bot.entity.onGround
+  }
+  assert.ok(jumped && bot.entity.position.y >= 65, `up the step: ${bot.entity.position}`)
+  assert.ok(dropped.some((d) => d.reason === 'goal_moved'), 'it does follow the mob about')
+  assert.ok(dropped.filter((d) => d.reason === 'goal_moved').every((d) => d.onGround), 'but only from the ground')
+})
+
+test('called off in the middle of a jump, it still lands where it was going (it let go of the keys, and fell in the lava)', async () => {
+  const stepUp = (p) => (p.y < (p.x >= 3 ? 65 : 64) ? 'netherrack' : 'air')
+  for (const callOff of [(bot) => bot.pathfinder.setGoal(null), (bot) => bot.pathfinder.setGoal(new goals.GoalBlock(-3, 64, 0))]) {
+    const bot = walker(stepUp, new Vec3(2.69, 64, 0.5)) // right up against it: no run-up to carry it over
+    bot.pathfinder.goto(new goals.GoalBlock(6, 65, 0)).catch(() => {})
+    for (let i = 0; i < 80 && !(bot.entity.position.y > 64.4); i++) await bot.tick()
+    assert.ok(bot.entity.position.y > 64.4 && bot.entity.position.x < 3, `in mid-air before the step: ${bot.entity.position}`)
+    callOff(bot)
+    const letGo = () => { for (const k of ['forward', 'back', 'left', 'right', 'jump', 'sprint']) bot.setControlState(k, false) }
+    letGo() // (as stopping a job does)
+    while (!bot.entity.onGround) await bot.tick()
+    assert.equal(bot.entity.position.y, 65, `on the step, not back down in front of it: ${bot.entity.position}`)
+    await bot.tick()
+    if (!bot.pathfinder.goal) assert.equal(bot.getControlState('forward'), false, 'and stops there')
+  }
+})
+
 test("lets go of 'back' once the block is down (it walked backwards off its bridge)", async () => {
   const bot = walker(flat, new Vec3(0.5, 64, 0.5))
   bot.pathfinder.goto(new goals.GoalBlock(8, 64, 0)).catch(() => {})

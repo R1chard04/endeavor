@@ -1,7 +1,7 @@
 {
   "world": "flat",
   "setup": "nether-arena",
-  "about": "An enderman already after Endeavor, 10 blocks off: shield up while it comes, then the boat goes down beside it (or, if it misses, a fight behind the shield); either way it dies, and the boat comes back",
+  "about": "An enderman already after Endeavor, 10 blocks off, with a boat in its pack: it fights behind the shield at once, without standing about with the boat",
   "steps": [
     {
       "console": "gamerule mob_griefing false"
@@ -39,15 +39,19 @@
       "expect": "Test failed"
     },
     {
-      "check": "in the boat, or else behind the shield",
-      "inLog": "Got the enderman in the boat|Fighting the enderman behind my shield"
+      "check": "behind the shield",
+      "inLog": "Fighting the enderman behind my shield|Reflex started: fight enderman"
     },
     {
       "check": "alive and well",
       "health": 10
     },
     {
-      "check": "took its boat back",
+      "check": "no boat put down",
+      "notInLog": "Boat aimed at"
+    },
+    {
+      "check": "still has its boat",
       "chat": "!inv",
       "expect": "Oak Boat"
     },

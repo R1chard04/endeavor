@@ -9,7 +9,7 @@ import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { Vec3 } from 'vec3'
-import { createMovements, planRoute, blocksPlaced } from '../src/movement.js'
+import { createMovements, planRoute, blocksPlaced, noBuildingNear, inSpawnerRange } from '../src/movement.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -264,6 +264,29 @@ test('no diagonal step over a corner with a drop on both sides (sneaking along i
   assert.equal(across(pillars((p) => p.x === 1 && p.z === 0)), 1, 'with a block on one side it can')
 })
 
+test("no diagonal step round a wall's corner over a drop (it can't squeeze past, and stood there for a minute and a half)", () => {
+  // Floor at (0, 0) and (1, 1); a wall at (0, 1), and at (1, 0) a drop, or floor.
+  const world = (floor) => (p) => {
+    const height = { '0,0': 63, '1,1': 63, '0,1': 66, '1,0': floor }[`${p.x},${p.z}`] ?? 0
+    return p.y <= height ? 'netherrack' : 'air'
+  }
+  const across = (floor) => movesTo(createMovements(fakeBot(world(floor))).getNeighbors(at(0, 64, 0)), 1, 64, 1).filter((m) => m.toBreak.length === 0).length
+  assert.equal(across(0), 0, 'the drop')
+  assert.equal(across(63), 1, 'floor there: round by that side')
+})
+
+test("no diagonal jump up round a wall's corner over a drop (it jumped against the wall, and fell in the lava)", () => {
+  // Floor at (0, 0), one higher at (1, 1); a wall at (0, 1), and at (1, 0) a drop, or floor.
+  const world = (floor, wall = 67) => (p) => {
+    const height = { '0,0': 63, '1,1': 64, '0,1': wall, '1,0': floor }[`${p.x},${p.z}`] ?? 0
+    return p.y <= height ? 'netherrack' : 'air'
+  }
+  const up = (...args) => movesTo(createMovements(fakeBot(world(...args))).getNeighbors(at(0, 64, 0)), 1, 65, 1).filter((m) => m.toBreak.length === 0).length
+  assert.equal(up(0), 0, 'the drop')
+  assert.equal(up(63), 1, 'floor there: fine')
+  assert.equal(up(0, 64), 1, 'no wall, just a step up on that side: fine')
+})
+
 test('digs and builds nothing while standing on floating gravel over lava (the whole sheet fell in, with the bot)', () => {
   const world = (gravelTop) => (p) => (p.y < 60 ? 'lava' : p.y === 63 && Math.abs(p.x) < 3 ? 'gravel' : p.y === 62 && gravelTop === 'held' ? 'netherrack' : 'air')
   const cheapestBuild = (w) => Math.min(...createMovements(fakeBot(w, [['cobblestone', 64]])).getNeighbors(at(2, 64, 0, 64)).filter((m) => m.toPlace.length > 0).map((m) => m.cost))
@@ -276,4 +299,21 @@ test("doesn't lean out to build with lava flowing right beside it (it caught fir
   const world = (lava) => (p) => (lava && p.y === 64 && p.z === 1 && p.x <= 0 ? 'lava@4' : p.y <= 63 && p.x <= 0 ? 'netherrack' : 'air')
   const build = (lava) => movesTo(createMovements(fakeBot(world(lava), [['cobblestone', 64]])).getNeighbors(at(0, 64, 0, 64)), 1, 64, 0).find((m) => m.toPlace.length > 0).cost
   assert.ok(build(true) - build(false) >= 60)
+})
+
+test('builds within range of a blaze spawner only as a last resort', () => {
+  // A ledge ending at x = 0, open air beyond it.
+  const bot = fakeBot((pos) => (pos.y < 64 && pos.x <= 0 ? 'stone' : 'air'), [['cobblestone', 20]])
+  bot.game.dimension = 'the_nether'
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  const movements = bot.pathfinder.movements = createMovements(bot)
+  const bridge = () => movesTo(movements.getNeighbors(at(0, 64, 0, 20)), 1, 64, 0)[0]
+  const before = bridge()
+  assert.equal(before.toPlace.length > 0, true, 'a step out over the edge takes a block')
+  noBuildingNear(bot, new Vec3(5, 66, 0), 16)
+  assert.ok(bridge().cost >= before.cost + 20, `${before.cost}, then ${bridge()?.cost}`)
+  assert.equal(inSpawnerRange(bot), true)
+  noBuildingNear(bot, new Vec3(50, 66, 0), 16)
+  assert.equal(bridge().cost, before.cost, 'further off, as usual')
+  assert.equal(inSpawnerRange(bot), false)
 })

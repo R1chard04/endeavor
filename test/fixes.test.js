@@ -157,6 +157,7 @@ test('searching for blocks: nearest first, within the distance, no more than ask
   const find = (options) => bot.findBlocks({ matching: idOf('spawner'), ...options }).map(String)
   assert.deepEqual(find({ maxDistance: 64, count: 10 }), ['(9, 42, 8)', '(-10, 40, 3)', '(8, 70, 8)'])
   assert.deepEqual(find({ maxDistance: 64 }), ['(9, 42, 8)'])
+  assert.deepEqual(find({ maxDistance: 64, count: 1.5 }), ['(9, 42, 8)', '(-10, 40, 3)'], 'a fraction too (that crashed it)')
   assert.deepEqual(find({ maxDistance: 20, count: 10 }), ['(9, 42, 8)', '(-10, 40, 3)'])
   assert.deepEqual(find({ maxDistance: 64, point: new Vec3(8, 80, 8) }), ['(8, 70, 8)'])
   assert.deepEqual(bot.findBlocks({ matching: [idOf('netherrack'), idOf('spawner')], maxDistance: 64, count: 2 }).map(String), ['(8, 41, 8)', '(9, 42, 8)'])

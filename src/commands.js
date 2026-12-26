@@ -12,6 +12,8 @@ import { makePortal } from './skills/portal.js'
 import { goToNether, goHome } from './nether/travel.js'
 import { getBlazeRods } from './nether/blaze.js'
 import { getEnderPearls } from './nether/pearls.js'
+import { onTheWayTo } from './skills/journey.js'
+import { at } from './util.js'
 
 const PREFIX = '!'
 
@@ -59,7 +61,9 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
     status () {
       const { x, y, z } = bot.entity.position.floored()
       const air = bot.oxygenLevel < 20 ? `, air ${bot.oxygenLevel}/20` : ''
-      say(`${brain.status()} Health ${Math.round(bot.health)}/20, food ${bot.food}/20${air}, at ${x} ${y} ${z}.`)
+      const trip = onTheWayTo(bot)
+      const going = trip ? ` On my way to ${trip.what} at ${at(trip.to)}, ${trip.left} blocks to go.` : ''
+      say(`${brain.status()}${going} Health ${Math.round(bot.health)}/20, food ${bot.food}/20${air}, at ${x} ${y} ${z}.`)
     },
 
     wood (args) {

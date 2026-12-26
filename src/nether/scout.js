@@ -8,6 +8,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { at, whereTo } from '../util.js'
 
 const { goals } = pathfinderPkg
 const LEG = 48 // blocks per leg of a scouting trip
@@ -61,7 +62,7 @@ export async function scoutFor (bot, find, { signal, log = () => {}, what = 'it'
     if (trip.travelled >= maxDistance) giveUp('')
     const from = bot.entity.position.clone()
     const target = scoutingWaypoint(from, DIRECTIONS[trip.heading])
-    log(`No ${what} in sight. Scouting toward ${target}`)
+    log(`No ${what} in sight from ${at(from)}. Scouting ${whereTo(from, target)}, toward ${at(target)}`)
     let gone
     try {
       await leg(bot, target, legTimeLimit, signal)

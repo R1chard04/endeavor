@@ -6,33 +6,59 @@
 
 import { Vec3 } from 'vec3'
 import pathfinderPkg from 'mineflayer-pathfinder'
-import { SCAFFOLDING } from '../movement.js'
+import { BLOCKS, coverBlocks } from './blocks.js'
 import { centerOn } from './night.js'
 import { eat, bestFood } from './eat.js'
-import { equipWeapon, reachTo } from './combat.js'
-import { isThreat } from './mobs.js'
+import { equipWeapon, reachTo, holdingShield } from './combat.js'
+import { isThreat, isDying } from './mobs.js'
 import { sleep } from '../util.js'
+
+export { coverBlocks, canTakeCover, COVER_BLOCKS } from './blocks.js'
 
 const { goals } = pathfinderPkg
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const AROUND = [new Vec3(0, -1, 0), ...SIDES, new Vec3(0, 1, 0)]
-export const COVER_BLOCKS = 10 // 4 sides x 2 high, the roof, and one to hang the roof on
 const HEALED = 18
 const INTRUDER_REACH = 2.9
 const SWING_EVERY_MS = 650
+const FIGHT_OFF_MS = 5000 // a blaze takes four hits
 const MAX_MS = 90_000
-// Nether bricks too (it digs some up getting into a fortress). Netherrack
-// last: fire on it never goes out.
-const BLOCKS = [...SCAFFOLDING.filter((n) => n !== 'netherrack'), 'nether_bricks', 'netherrack']
+const STOCK_UP_MS = 30_000
 const RECLAIM_IF_CLEAR = 8 // blocks: take the box back down if nothing hostile is this close
 
 const solid = (bot, pos) => bot.blockAt(pos)?.boundingBox === 'block'
 
-export function coverBlocks (bot) {
-  return bot.inventory.items().filter((i) => BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
+/**
+ * Short of blocks to build with: dig netherrack close by (the Nether is made
+ * of it) until we have `want`, or have tried for a while.
+ */
+export async function stockUpBlocks (bot, want, { signal, log = () => {}, timeLimit = STOCK_UP_MS } = {}) {
+  const have = coverBlocks(bot)
+  want = Math.ceil(want)
+  if (have >= want) return
+  const id = bot.registry.blocksByName.netherrack?.id
+  // Never the ground from under us, unless there's plenty more below it: on a
+  // ledge over the lava sea, it dug away the ledge, and died in the lava.
+  const feet = bot.entity.position.y
+  const deep = ({ position: p }) => [1, 2, 3, 4].every((dy) => bot.blockAt(p.offset(0, -dy, 0))?.boundingBox === 'block')
+  const safe = (block) => block && bot.pathfinder.movements?.safeToBreak?.(block) !== false && (block.position.y >= feet || deep(block))
+  const blocks = bot.findBlocks({ matching: id, maxDistance: want - have > 48 ? 14 : 10, count: (want - have) * 4 })
+    .map((pos) => bot.blockAt(pos)).filter(safe).slice(0, want - have)
+  if (blocks.length === 0) return
+  log(`Short of blocks (${have}): digging ${blocks.length} netherrack`)
+  let timer
+  const timeUp = new Promise((resolve) => { timer = setTimeout(() => resolve('time up'), timeLimit) })
+  try {
+    if ((await Promise.race([bot.collectBlock.collect(blocks, { ignoreNoPath: true }), timeUp])) === 'time up') {
+      bot.collectBlock.targets?.clear()
+      bot.pathfinder.stop()
+    }
+  } catch {
+    signal?.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
+  }
 }
-
-export const canTakeCover = (bot) => coverBlocks(bot) >= COVER_BLOCKS
 
 /**
  * Box ourselves in, eat and wait until healed (or `maxMs`), then break out.
@@ -40,23 +66,16 @@ export const canTakeCover = (bot) => coverBlocks(bot) >= COVER_BLOCKS
  */
 export async function takeCover (bot, { signal, log = () => {}, from = null, healTo = HEALED, maxMs = MAX_MS } = {}) {
   log(`Taking cover to heal (health ${Math.round(bot.health)})`)
+  await fightOff(bot, signal)
   await awayFromFire(bot, signal)
   const box = await boxIn(bot, { signal, from })
   const until = Date.now() + maxMs
-  let lastSwing = 0
   while (bot.health < healTo && Date.now() < until) {
     signal?.throwIfAborted()
     // Something in a gap we couldn't fill (a blaze was in the way of the
     // block): hit it from in here. Waiting it out, the bot died in its box.
-    const intruder = bot.nearestEntity((e) => e.isValid !== false && isThreat(bot, e) && reachTo(bot, e) <= INTRUDER_REACH)
-    if (intruder) {
-      await equipWeapon(bot)
-      await bot.lookAt(intruder.position.offset(0, intruder.height * 0.5, 0), true)
-      if (Date.now() - lastSwing >= SWING_EVERY_MS) {
-        bot.attack(intruder)
-        lastSwing = Date.now()
-      }
-      await sleep(50, signal)
+    if (inReach(bot)) {
+      await fightOff(bot, signal)
       continue
     }
     // Now it's clear, block the gaps it left.
@@ -69,12 +88,46 @@ export async function takeCover (bot, { signal, log = () => {}, from = null, hea
   await breakOut(bot, box, { signal, from })
 }
 
+// Whatever's close enough for us to hit (and it us).
+const inReach = (bot) => bot.nearestEntity?.((e) => e.isValid !== false && isThreat(bot, e) && !isDying(bot, e) && reachTo(bot, e) <= INTRUDER_REACH) ?? null
+
+// Hit whatever's right at us until it's dead or gone, shield up between
+// swings. Building with it there, the shield's down and we don't hit back: a
+// blaze half a block off took the bot from 16 health to 0 that way.
+async function fightOff (bot, signal, maxMs = FIGHT_OFF_MS) {
+  if (!inReach(bot)) return
+  await equipWeapon(bot)
+  const shield = holdingShield(bot)
+  const until = Date.now() + maxMs
+  let lastSwing = 0
+  let up = false
+  try {
+    for (let mob; (mob = inReach(bot)) && Date.now() < until;) {
+      signal?.throwIfAborted()
+      // (Low on an enderman: looked in the eyes, it teleports away and comes back.)
+      await bot.lookAt(mob.position.offset(0, mob.height * (mob.name === 'enderman' ? 0.35 : 0.5), 0), true)
+      if (Date.now() - lastSwing >= SWING_EVERY_MS) {
+        if (up) bot.deactivateItem() // can't swing with the shield up
+        up = false
+        bot.attack(mob)
+        lastSwing = Date.now()
+      } else if (shield && !up) {
+        bot.activateItem(true)
+        up = true
+      }
+      await sleep(50, signal)
+    }
+  } finally {
+    if (up) bot.deactivateItem()
+  }
+}
+
 /**
  * Wall in the spot we're standing on. Resolves to { feet, placed } (the
  * blocks we put down). Gaps it can't fill (nothing to put a block against)
  * are left; some cover beats none.
  */
-export async function boxIn (bot, { signal, from = null, centered = false } = {}) {
+export async function boxIn (bot, { signal, from = null, centered = false, tries = 2 } = {}) {
   bot.pathfinder?.setGoal(null)
   bot.clearControlStates?.()
   const feet = bot.entity.position.floored()
@@ -84,6 +137,14 @@ export async function boxIn (bot, { signal, from = null, centered = false } = {}
   const placed = []
   const put = async (pos) => { if (await fill(bot, pos, signal)) placed.push(pos) }
   for (const side of sides) {
+    // One got to us before the wall was up: it first. Knocked off the spot? Start again from here.
+    if (tries > 0 && inReach(bot)) {
+      await fightOff(bot, signal)
+      if (!bot.entity.position.floored().equals(feet)) {
+        const again = await boxIn(bot, { signal, from, tries: tries - 1 })
+        return { feet: again.feet, placed: [...placed, ...again.placed] }
+      }
+    }
     for (const dy of [0, 1]) await put(feet.plus(side).offset(0, dy, 0))
   }
   const roof = feet.offset(0, 2, 0)

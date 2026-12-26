@@ -50,6 +50,39 @@ test("finds the way home from memory when no portal's in sight", () => {
   assert.deepEqual(findPortal(fakeBot({ dimension: 'the_nether' })), new Vec3(5, 64, 0), 'one in sight comes first')
 })
 
+test('goes for the bottom of the portal, not the top block it sees first from above', () => {
+  const bot = fakeBot()
+  const portal = registry.blocksByName.nether_portal.id
+  bot.findBlock = () => ({ position: new Vec3(5, 66, 0) })
+  bot.blockAt = (p) => (p.x === 5 && p.z === 0 && p.y >= 64 && p.y <= 66 ? { type: portal, name: 'nether_portal' } : { type: 0, name: 'air' })
+  assert.deepEqual(findPortal(bot), new Vec3(5, 64, 0))
+  bot.stop()
+})
+
+test('a portal far off: walks most of the way in stretches, then through it', async () => {
+  rememberPortal(fakeBot({ dimension: 'the_nether' }), new Vec3(5, 64, 0))
+  const bot = fakeBot({ dimension: 'the_nether', to: 'overworld' })
+  bot.entity.position = new Vec3(293.5, 64, 0.5)
+  bot.inventory = { items: () => [{ name: 'netherrack', count: 64 }] }
+  bot.findBlocks = () => []
+  bot.findBlock = () => (bot.entity.position.x < 60 ? { position: new Vec3(5, 64, 0) } : null)
+  const steps = []
+  bot.pathfinder.goto = async (goal) => {
+    const x = goal.x + (goal.left ?? goal.range ?? 1)
+    steps.push(bot.entity.position.x - x)
+    bot.entity.position = new Vec3(x, 64, 0.5)
+  }
+  const lines = []
+  try {
+    await goHome(bot, { log: (l) => lines.push(l) })
+    assert.equal(bot.game.dimension, 'overworld')
+    assert.ok(steps.length >= 9 && steps.every((s) => s <= 34), `steps of ${steps.map(Math.round)}`)
+    assert.ok(lines.some((l) => l.startsWith('Going to the portal at (5, 64, 0), 289 blocks to the west')), lines.join('\n'))
+  } finally {
+    bot.stop()
+  }
+})
+
 test('walks into the portal, arrives on the other side, and remembers both ends', async () => {
   const bot = fakeBot()
   try {

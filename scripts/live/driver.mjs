@@ -10,6 +10,8 @@
 //   { "where": true }                      print Endeavor's position, health, and hostile mobs near
 //   { "trace": 20, "every": 1 }            print that for a while
 //   { "trace": 600, "untilLog": "Done" }   ...ending early once Endeavor's log has a line like this
+//   { "trace": 600, "untilNear": [0, 64, 0], "within": 12 }   ...or once it's this close to a spot
+//   { "trace": 600, "follow": true }       ...with Tester (a spectator) going along, on long trips
 //   { "waitFor": "Done", "timeout": 60 }   wait for a chat line from Endeavor (regex)
 //   { "markLog": true }                     log checks count from here (run.mjs adds one after a setup)
 // Checks (each one passes or fails; the run fails if any does):
@@ -93,13 +95,15 @@ export async function runSteps ({ world, port, steps, version, endeavorLog, log 
     if (step.where) where()
     if (step.trace) {
       const until = Date.now() + step.trace * 1000
-      const done = () => step.untilLog && new RegExp(step.untilLog).test(endeavorSaid())
+      const there = () => step.untilNear && endeavor()?.position.distanceTo(new Vec3(...step.untilNear)) <= step.within
+      const done = () => there() || (step.untilLog && new RegExp(step.untilLog).test(endeavorSaid()))
       while (Date.now() < until && !done()) {
         where()
+        if (step.follow) consoleCommand(world, 'execute at Endeavor run tp Tester ~ ~5 ~')
         const next = Date.now() + (step.every ?? 1) * 1000
         while (Date.now() < next && !done()) await new Promise((resolve) => setTimeout(resolve, 250))
       }
-      if (done()) { log(stamp(), `saw /${step.untilLog}/ in Endeavor's log`); where() }
+      if (done()) { log(stamp(), there() ? `Endeavor is within ${step.within} of ${step.untilNear}` : `saw /${step.untilLog}/ in Endeavor's log`); where() }
     }
     if (step.waitFor && !step.check) {
       const line = await waitForChat(step.waitFor, step.timeout ?? 60)

@@ -19,17 +19,18 @@
 import pathfinderPkg from 'mineflayer-pathfinder'
 import {
   attack, runFrom, nearestHostile, equipWeapon, ARCHERS, REACH, FLIERS, FLIER_RANGE, FLIER_HEIGHT, coverAt,
-  hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER, deflect
+  hissingCreeper, holdingShield, shieldFrom, escapeCreeper, isHissing, CREEPER_DANGER, deflect, reachTo
 } from '../skills/combat.js'
+import { hideFrom, inSightOf } from '../skills/hide.js'
 import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled, isLeftAlone } from '../skills/mobs.js'
 import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { douse, hasWaterBucket, waterWorks } from '../skills/buckets.js'
 import { wearBestGear } from '../skills/equipment.js'
-import { takeCover, canTakeCover } from '../skills/cover.js'
+import { takeCover, canTakeCover, coverBlocks } from '../skills/cover.js'
 import { trappedOutOfReach } from '../nether/pearls.js'
 import { needsTidying, tossJunk } from '../skills/inventory.js'
-import { sleep, waitFor } from '../util.js'
+import { sleep, at, whereTo } from '../util.js'
 import { SCAFFOLDING } from '../movement.js'
 import { Vec3 } from 'vec3'
 import { touchesLava, mightCome, lavaComes, wayOut, walkOut } from '../skills/lava.js'
@@ -43,6 +44,9 @@ const FIGHT_RANGE = 8 // attack hostile mobs this close
 const ALERT_RANGE = 16 // ...or this close if one just hurt us (skeletons shoot from range)
 const LOW_HEALTH = 6 // 3 hearts
 const LOW_HEALTH_VS_ARCHERS = 10 // 5 hearts
+const LIE_LOW_MS = 4000 // hiding from blazes: they forget about us after 3 seconds
+const HEAL_HIDDEN_MS = 30_000 // ...or up to this long, while we're hurt
+const HEAL_TO = 18
 const LOW_AIR = 10 // of 20: surface with plenty of margin (fights underwater ate the rest)
 const HUNGRY = 14 // eat below this...
 const TOPPED_UP = 18 // ...or below this while hurt, since health only regenerates at 18+
@@ -253,7 +257,8 @@ export class Reflexes {
       signal.throwIfAborted()
       if (bot.health <= retreatAt(bot, mob)) return // the flee reflex takes over
       if (bot.entity.isInWater && bot.oxygenLevel <= LOW_AIR) return // breathe first
-      const gone = await attack(bot, mob, { signal, giveUpAfterMs: 20_000 })
+      if (!FLIERS.has(mob.name)) this.log(`Fighting the ${mob.name} at ${at(mob.position)}, ${whereTo(bot.entity.position, mob.position)}`)
+      const gone = await attack(bot, mob, { signal, giveUpAfterMs: 20_000, log: this.log })
       // A flier we can't get at is only worth facing while it's shooting at
       // us. (Under a fortress floor, with the blazes up above it and neither
       // able to see the other, the bot once faced them for 8 minutes.)
@@ -296,9 +301,31 @@ export class Reflexes {
   }
 
   async flee (mob, signal) {
-    await runFrom(this.bot, mob, { signal, seconds: 5 })
+    const bot = this.bot
+    const why = `the ${mob.name} at ${at(mob.position)}, ${whereTo(bot.entity.position, mob.position)} (I'm at ${at(bot.entity.position)}, health ${Math.round(bot.health)}, ${coverBlocks(bot)} blocks to wall myself in with)`
+    // Blazes shoot at our back as we run: get out of their sight instead.
+    if (FLIERS.has(mob.name)) {
+      this.log(`Hiding from ${why}`)
+      const shooters = Object.values(bot.entities).filter((e) => FLIERS.has(e.name) && e.isValid !== false && e.position.distanceTo(bot.entity.position) <= FLIER_RANGE)
+      if (await hideFrom(bot, shooters, { signal })) return this.lieLow(shooters, signal)
+      this.log("There's nowhere to hide: running")
+    } else {
+      this.log(`Running from ${why}`)
+    }
+    await runFrom(bot, mob, { signal, seconds: 5 })
     // Out of reach for a moment: eat if we can, to start healing.
-    if (bestFood(this.bot)) await eat(this.bot).catch(() => {})
+    if (bestFood(bot)) await eat(bot).catch(() => {})
+  }
+
+  // Out of their sight: long enough for them to forget about us, and to eat and heal some if we're hurt.
+  async lieLow (shooters, signal) {
+    const bot = this.bot
+    const since = Date.now()
+    while (Date.now() - since < (bot.health < HEAL_TO && bestFood(bot) ? HEAL_HIDDEN_MS : LIE_LOW_MS)) {
+      if (shooters.some((mob) => mob.isValid !== false && (reachTo(bot, mob) <= REACH + 1 || inSightOf(bot, mob)))) return // found us
+      if (bot.food < 20 && bestFood(bot)) await eat(bot).catch(() => {})
+      await sleep(250, signal)
+    }
   }
 
   // Lava on its way here: to where it can't get to, or up over it.
@@ -472,7 +499,11 @@ export class Reflexes {
 // Unless we have a shield: running turns our back to them, the one side it
 // can't cover; facing them behind it is safer.
 export function retreatAt (bot, mob) {
-  if (HIDE_FROM.has(mob.name)) return coverAt(bot) // blazes come in numbers, endermen hit hard: in time to wall in
+  // An enderman can't be got away from: it's faster, and teleports. Walling
+  // in takes 5 seconds with the shield down, and with it right there that was
+  // three hits, standing still. Behind the shield, hitting back, we win.
+  if (mob.name === 'enderman' && hasWeapon(bot)) return 0
+  if (HIDE_FROM.has(mob.name)) return coverAt(bot) // blazes come in numbers: in time to wall in
   return ARCHERS.has(mob.name) && !holdingShield(bot) ? LOW_HEALTH_VS_ARCHERS : LOW_HEALTH
 }
 

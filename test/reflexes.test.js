@@ -118,6 +118,18 @@ test('badly hurt by blazes or an enderman: walls itself in to heal (with blocks)
   assert.equal(reflexes(noBlocks).mostUrgent().name, 'run from blaze', 'no blocks: run after all')
 })
 
+test('an enderman right at us: fights on, however hurt (walling in, it stood there and took three hits)', () => {
+  const keys = registry.entitiesByName.enderman.metadataKeys
+  const enderman = { id: 7, name: 'enderman', type: 'hostile', position: new Vec3(2, 64, 0.5), isValid: true, metadata: [] }
+  enderman.metadata[keys.indexOf('creepy')] = true
+  const items = ['iron_sword', ...Array(20).fill('cobblestone')] // (enough to wall itself in with)
+  for (const health of [20, 12, 6, 3]) {
+    const bot = fakeBot({ mobs: [enderman], items })
+    bot.health = health
+    assert.equal(reflexes(bot).mostUrgent().name, 'fight enderman', `at ${health}`)
+  }
+})
+
 test('leaves an enderman the job is trapping alone (its own fighting would walk into its reach)', async () => {
   const { handle, release } = await import('../src/skills/mobs.js')
   const keys = registry.entitiesByName.enderman.metadataKeys
@@ -128,7 +140,7 @@ test('leaves an enderman the job is trapping alone (its own fighting would walk 
   handle(bot, enderman)
   assert.equal(reflexes(bot).mostUrgent(), null)
   bot.health = 5
-  assert.match(reflexes(bot).mostUrgent().name, /run from enderman|take cover/, "badly hurt, it's still a threat")
+  assert.equal(reflexes(bot).mostUrgent(), null, 'badly hurt too: the job is already fighting it')
   release(bot, enderman)
 })
 
@@ -198,4 +210,34 @@ test('gets out of lava with only its side just in it (it stood there burning unt
   assert.notEqual(reflexes(bot).mostUrgent()?.name, 'escape lava', 'clear of it')
   bot.entity.position = new Vec3(-14.75, 45.5, -202.5)
   assert.notEqual(reflexes(bot).mostUrgent()?.name, 'escape lava', 'over the top of it: it has flowed 6 blocks, so it is shallow')
+})
+
+// A crowd of blazes.
+const blaze = (id, x) => ({ id, name: 'blaze', type: 'hostile', position: new Vec3(x, 65, 0.5), height: 1.8, width: 0.6, isValid: true, metadata: [] })
+function crowdBot (n, { items = ['iron_sword'], offHand = 'shield' } = {}) {
+  const mobs = Array.from({ length: n }, (_, i) => blaze(i + 1, 5 + i))
+  const bot = fakeBot({ mobs, items, offHand })
+  bot.game = { dimension: 'the_nether' }
+  bot.entities = Object.fromEntries(mobs.map((m) => [m.id, m]))
+  return bot
+}
+
+test('a crowd of blazes: keeps killing them (backing off, more piled up: 13 of them, and it took twice as long)', () => {
+  for (const n of [1, 5, 9]) assert.equal(reflexes(crowdBot(n)).mostUrgent()?.name, 'fight blaze', `${n} of them`)
+})
+
+test("hurt by blazes with nothing to wall itself in with: gets out of their sight, doesn't run in the open", async () => {
+  const bot = crowdBot(1)
+  bot.health = 8
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent()?.name, 'run from blaze')
+  const lines = []
+  r.log = (l) => lines.push(l)
+  let goal = null
+  bot.pathfinder.goto = async (g) => { goal ??= g }
+  bot.pathfinder.setGoal = () => {}
+  await r.flee(bot.entities[1], AbortSignal.timeout(1000)).catch(() => {}) // (nowhere to hide on this flat ground: it runs after all)
+  assert.equal(goal?.constructor.name, 'GoalOutOfSight')
+  assert.match(lines[0], /^Hiding from the blaze at \(5, 65, 0\), 5 blocks to the east, 1 up \(I'm at \(0, 64, 0\), health 8, 0 blocks to wall myself in with\)/)
+  assert.match(lines[1], /nowhere to hide/)
 })

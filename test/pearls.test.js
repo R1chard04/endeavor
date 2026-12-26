@@ -3,12 +3,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
-import { boatSpot, standoff, axisDistance, boatTrap, boatBeside, pickEnderman, STANDOFF_MIN, STANDOFF_MAX } from '../src/nether/pearls.js'
 import { isHandled } from '../src/skills/mobs.js'
 import { MC_VERSION } from '../src/config.js'
 
+process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
+const { boatSpot, standoff, axisDistance, boatTrap, boatBeside, hunt, healFirst, getEnderPearls, pickEnderman, forestFloor, nextPart, findEndermen, STANDOFF_MIN, STANDOFF_MAX } = await import('../src/nether/pearls.js')
 const registry = minecraftData(MC_VERSION)
 const CREEPY = registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')
 
@@ -21,8 +25,11 @@ test('the boat goes on the ground two blocks toward the enderman', () => {
   const bot = { blockAt: flatGround() }
   assert.deepEqual(boatSpot(bot, new Vec3(0.5, 64, 0.5), new Vec3(6.5, 64, 0.5)), new Vec3(2, 64, 0))
   assert.equal(boatSpot(bot, new Vec3(0.5, 64, 0.5), new Vec3(2.5, 64, 0.5)), null, 'too close for a boat in between')
-  const hole = { blockAt: flatGround({ '2,63,0': 'air', '2,62,0': 'warped_nylium' }) }
-  assert.deepEqual(boatSpot(hole, new Vec3(0.5, 64, 0.5), new Vec3(6.5, 64, 0.5)), new Vec3(2, 63, 0), 'a step down is fine')
+  const lower = {}
+  for (let x = 1; x <= 4; x++) for (let z = -1; z <= 1; z++) lower[`${x},63,${z}`] = 'air'
+  assert.deepEqual(boatSpot({ blockAt: flatGround(lower) }, new Vec3(0.5, 64, 0.5), new Vec3(6.5, 64, 0.5)), new Vec3(2, 63, 0), 'a step down is fine')
+  const hole = { blockAt: flatGround({ '2,63,0': 'air' }) }
+  assert.equal(boatSpot(hole, new Vec3(0.5, 64, 0.5), new Vec3(6.5, 64, 0.5)), null, "a boat doesn't fit in a hole one block wide")
   const lava = { blockAt: flatGround({ '2,64,0': 'lava', '2,63,0': 'lava', '2,65,0': 'lava' }) }
   assert.equal(boatSpot(lava, new Vec3(0.5, 64, 0.5), new Vec3(6.5, 64, 0.5)), null, 'not into lava')
 })
@@ -223,7 +230,7 @@ function underBot ({ away = 8, angry = false, wanders = 0, reachable = true } = 
     collectBlock: { collect: async () => {} }
   })
   let following = null
-  // An angry one comes at us.
+  // (An angry one comes at us.)
   const world = setInterval(() => {
     if (following) {
       const way = enderman.position.minus(bot.entity.position)
@@ -265,12 +272,46 @@ test("it wanders off just as the boat goes down: picks the boat back up and trie
   }
 })
 
-test('an angry one: shield up until it is close, then the boat goes down beside it', async () => {
-  const { bot, enderman, calls } = underBot({ away: 10, angry: true })
+test('an angry one: no fiddling with a boat while it hits us, straight to the shield fight', async () => {
+  const { bot, enderman, calls } = underBot({ away: 3, angry: true })
+  bot.attack = (e) => { calls.push(`hit ${e.name}`); e.isValid = false }
+  const said = []
+  const started = Date.now()
   try {
-    const { caught } = await boatBeside(bot, enderman)
-    assert.equal(caught, true)
-    assert.equal(calls[0], 'shield up', 'shield up while it comes')
+    await hunt(bot, enderman, { log: (m) => said.push(m) })
+    assert.equal(calls[0].startsWith('hit') || calls[0] === 'shield up', true, `first: ${calls[0]}`)
+    assert.ok(!calls.includes('use'), 'no boat put down')
+    assert.ok(calls.includes('hit enderman'))
+    assert.match(said[0], /Fighting the enderman behind my shield/)
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started}ms`)
+  } finally {
+    bot.stop()
+  }
+})
+
+test('a calm one that turns on us while we get the boat ready: stops that at once', async () => {
+  const { bot, enderman, calls } = underBot({ away: 8 })
+  const equip = bot.equip
+  bot.equip = async (item) => { await equip(item); if (item.name === 'oak_boat') enderman.metadata[CREEPY] = true }
+  const said = []
+  try {
+    const { caught, boat } = await boatBeside(bot, enderman, { log: (m) => said.push(m) })
+    assert.deepEqual([caught, boat], [false, null])
+    assert.ok(!calls.includes('use'), 'no boat put down')
+    assert.match(said.at(-1), /turned on me/)
+  } finally {
+    bot.stop()
+  }
+})
+
+test('interrupted by another one attacking, it stops waiting for the boat at once', async () => {
+  const { bot, enderman } = underBot({ away: 8, reachable: false }) // (never gets there: it would wait 15 seconds)
+  const stop = new AbortController()
+  setTimeout(() => stop.abort(new Error('another enderman')), 50)
+  const started = Date.now()
+  try {
+    await assert.rejects(boatBeside(bot, enderman, { signal: stop.signal }), /another enderman/)
+    assert.ok(Date.now() - started < 500, `took ${Date.now() - started}ms`)
   } finally {
     bot.stop()
   }
@@ -297,8 +338,11 @@ test("the boat goes just beside it, along one axis: square to us first (on our s
   const at = besideSpot(bot, { position: new Vec3(8.5, 64, 0.5) })
   assert.ok(Math.abs(at.x - 8.5) < 1e-9 && Math.abs(Math.abs(at.z - 0.5) - 1.09) < 1e-9, `to one side of it: ${at}`)
   assert.equal(at.y, 64)
+  // A block sticking up at a corner of the boat's box (z 1.59 +- 0.69): refused there, so the other side.
+  const bumpy = { entity: { position: new Vec3(6.5, 64, 0.5) }, blockAt: flatGround({ '9,64,2': 'warped_nylium' }) }
+  assert.ok(Math.abs(besideSpot(bumpy, { position: new Vec3(8.5, 64, 0.5) }).z - -0.59) < 1e-9)
   // Both sides square to us blocked: the far side (the near one would touch us).
-  const walled = { entity: { position: new Vec3(6.5, 64, 0.5) }, blockAt: flatGround({ '8,64,1': 'stone', '8,64,-1': 'stone' }) }
+  const walled = { entity: { position: new Vec3(6.5, 64, 0.5) }, blockAt: flatGround({ '8,64,2': 'stone', '8,64,-2': 'stone' }) }
   const far = besideSpot(walled, { position: new Vec3(8.5, 64, 0.5) })
   assert.ok(Math.abs(far.x - 9.59) < 1e-9, `beyond it: ${far}`)
   // Every side out of reach or blocked: none.
@@ -316,4 +360,152 @@ test('it walks off while we come up to it: we follow it, and still get the boat 
     clearInterval(wander)
     bot.stop()
   }
+})
+
+test('an enderman in a boat, us a little too close with a drop behind: hits it from there (it stood there for 40 seconds)', async () => {
+  const { bot, enderman } = underBot({ away: 2.05 })
+  bot.blockAt = (pos) => { const edge = pos.x < 0; return { name: edge || pos.y >= 64 ? 'air' : 'warped_nylium', position: pos, boundingBox: edge || pos.y >= 64 ? 'empty' : 'block' } }
+  bot.entity.yaw = -Math.PI / 2 // facing it (+x)
+  const boat = { id: 50, name: 'oak_boat', position: enderman.position.clone(), isValid: true }
+  bot.entities[50] = boat
+  enderman.vehicle = boat
+  const keys = []
+  bot.setControlState = (key, on) => { if (on) keys.push(key) }
+  let hits = 0
+  bot.attack = (e) => { if (e === enderman && ++hits === 2) e.isValid = false; if (e === boat) boat.isValid = false }
+  const started = Date.now()
+  try {
+    await hunt(bot, enderman, {})
+    assert.equal(hits, 2)
+    assert.ok(!keys.includes('back'), 'not off the edge')
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started}ms`)
+  } finally {
+    bot.stop()
+  }
+})
+
+test('an enderman in a boat, us a hair too far off with no way in: hits it from there', async () => {
+  const { bot, enderman } = underBot({ away: 3.2 })
+  // A hole in front of us, too deep to step into, and it's on our level beyond.
+  bot.blockAt = (pos) => { const air = pos.y >= 64 || pos.x === 1; return { name: air ? 'air' : 'warped_nylium', position: pos, boundingBox: air ? 'empty' : 'block' } }
+  bot.entity.yaw = -Math.PI / 2 // facing it (+x)
+  const boat = { id: 50, name: 'oak_boat', position: enderman.position.clone(), isValid: true }
+  bot.entities[50] = boat
+  enderman.vehicle = boat
+  let hits = 0
+  bot.attack = (e) => { if (e === enderman && ++hits === 2) e.isValid = false; if (e === boat) boat.isValid = false }
+  const lines = []
+  try {
+    await hunt(bot, enderman, { log: (l) => lines.push(l) })
+    assert.ok(lines.some((l) => /Boat fight over .*: killed it \(2 hits\)/.test(l)), lines.join('\n'))
+  } finally {
+    bot.stop()
+  }
+})
+
+test('goes back for a pearl left lying after a fight something else cut short, before looking for more endermen', async () => {
+  const bot = forestBot([{ x: 40, y: 80, z: 40, size: 6 }], new Vec3(0, 64, 0))
+  let pearls = 0
+  const pearl = { id: 9, name: 'item', isValid: true, position: new Vec3(12, 64, 0), getDroppedItem: () => ({ name: 'ender_pearl' }) }
+  bot.entities = { 9: pearl }
+  bot.health = bot.food = 20
+  bot.inventory.items = () => (pearls ? [{ name: 'ender_pearl', type: registry.itemsByName.ender_pearl.id, count: pearls }] : [])
+  const walked = []
+  bot.pathfinder.goto = async (goal) => {
+    walked.push(goal)
+    bot.entity.position = pearl.position.clone()
+    pearl.isValid = false
+    delete bot.entities[9]
+    pearls++
+  }
+  const world = setInterval(() => bot.emit('physicsTick'), 5)
+  const lines = []
+  try {
+    await getEnderPearls(bot, 1, { log: (l) => lines.push(l) })
+    assert.equal(pearls, 1)
+    assert.equal(walked.length, 1, 'straight to it')
+    assert.ok(lines.includes('Got an ender pearl (1 of 1)'), lines.join('\n'))
+  } finally {
+    clearInterval(world)
+  }
+})
+
+test('hurt, it eats and heals before it picks a fight with a calm enderman, but not with an angry one about', async () => {
+  const bot = { health: 12, food: 15, registry, entity: { position: new Vec3(0, 64, 0) }, pathfinder: { setGoal () {} }, mobs: [], heldItem: null, nearestEntity: (match) => bot.mobs.find(match) ?? null }
+  bot.inventory = { items: () => [{ name: 'cooked_beef', type: registry.itemsByName.cooked_beef.id, count: 5 }], slots: {} }
+  bot.getEquipmentDestSlot = () => 45
+  bot.equip = async () => {}
+  bot.consume = async () => { bot.food = 20 }
+  const healing = setInterval(() => { bot.health++ }, 60)
+  try {
+    await healFirst(bot)
+    assert.ok(bot.health >= 17, `health ${bot.health}`)
+    assert.equal(bot.food, 20, 'ate')
+    bot.health = 12
+    const angry = { id: 3, name: 'enderman', type: 'hostile', isValid: true, position: new Vec3(5, 64, 0), metadata: [] }
+    angry.metadata[CREEPY] = true
+    bot.mobs = [angry]
+    const started = Date.now()
+    await healFirst(bot)
+    assert.ok(Date.now() - started < 50, 'no standing about')
+  } finally {
+    clearInterval(healing)
+  }
+})
+
+// Finding real forest. The state file goes to a temp folder, not the real .endeavor/.
+/** Patches of warped nylium: { x, y, z, size } (size x size blocks, in one 8x8x8 part), open above. */
+function forestBot (patches, position = new Vec3(0, 26, 0)) {
+  const nylium = patches.flatMap(({ x, y, z, size }) => Array.from({ length: size * size }, (_, i) => new Vec3(x + i % size, y, z + Math.floor(i / size))))
+  const bot = Object.assign(new EventEmitter(), {
+    registry,
+    game: { dimension: 'the_nether' },
+    entity: { position },
+    inventory: { items: () => [] },
+    endermen: [],
+    walked: [],
+    nearestEntity: (match) => bot.endermen.find(match) ?? null,
+    findBlocks: () => [...nylium].sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position)),
+    blockAt: (p) => (nylium.some((n) => n.equals(p)) ? { name: 'warped_nylium', boundingBox: 'block', position: p } : { name: 'air', boundingBox: 'empty', position: p }),
+    pathfinder: {
+      setGoal () {},
+      goto: async (goal) => {
+        const y = goal.y ?? bot.entity.position.y
+        bot.entity.position = new Vec3(goal.x + (goal.left ?? 0), y, goal.z)
+        bot.walked.push(bot.entity.position)
+      }
+    }
+  })
+  return bot
+}
+
+test('real forest is floor to walk on, not one warped block on an islet in the lava', () => {
+  const bot = forestBot([{ x: 5, y: 33, z: 5, size: 1 }, { x: 40, y: 80, z: 40, size: 6 }, { x: -64, y: 80, z: 0, size: 6 }])
+  assert.deepEqual(forestFloor(bot), [new Vec3(40, 81, 40), new Vec3(-59, 81, 0)])
+})
+
+test('goes up to the forest floor, waits a bit, then walks on to the next part', async () => {
+  const bot = forestBot([{ x: 5, y: 33, z: 5, size: 1 }, { x: 40, y: 80, z: 40, size: 6 }, { x: 80, y: 80, z: 40, size: 6 }])
+  const lines = []
+  const opts = { log: (l) => lines.push(l), wait: 20 }
+  const none = () => null
+  await findEndermen(bot, none, opts)
+  assert.deepEqual(bot.entity.position, new Vec3(40, 81, 40), 'not to the lone block, though it is nearer')
+  assert.match(lines[0], /^To the warped forest, to \(40, 81, 40\), 57 blocks to the south-east, 55 up/)
+  assert.match(lines.at(-1), /^In the warped forest at \(40, 81, 40\): no endermen I can get at yet, waiting/)
+  await findEndermen(bot, none, opts)
+  assert.deepEqual(bot.entity.position, new Vec3(80, 81, 40), 'on to another part')
+  assert.ok(lines.some((l) => /^On through the warped forest, to \(80, 81, 40\)/.test(l)), lines.join('\n'))
+  assert.equal(lines.filter((l) => /through the warped forest/.test(l)).length, 1, 'each part once')
+})
+
+test("goes to the part of the forest by an enderman it can see but can't get at", () => {
+  const bot = forestBot([])
+  bot.endermen = [{ name: 'enderman', isValid: true, position: new Vec3(82, 95, 40) }]
+  const [near, far] = [new Vec3(40, 81, 40), new Vec3(80, 95, 40)]
+  assert.equal(nextPart(bot, [near, far], []), far)
+  assert.equal(nextPart(bot, [near, far], [far]), near, "been there: that wasn't it")
+  bot.endermen = []
+  assert.equal(nextPart(bot, [near, far], []), near, 'none in sight: the nearest')
+  assert.equal(nextPart(bot, [near, far], [near, far]), null)
 })

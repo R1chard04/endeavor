@@ -14,9 +14,11 @@ import { leaveAlone } from '../skills/mobs.js'
 import { spot, scoutFor } from './scout.js'
 import { rememberPlace, recallPlace, forgetPlace } from './travel.js'
 import { approach } from '../skills/collect.js'
-import { sleep } from '../util.js'
+import { journeyTo } from '../skills/journey.js'
+import { sleep, at, whereTo } from '../util.js'
 import { eat, bestFood } from '../skills/eat.js'
-import { takeCover, canTakeCover, coverBlocks } from '../skills/cover.js'
+import { takeCover, canTakeCover, stockUpBlocks, coverBlocks, COVER_BLOCKS } from '../skills/cover.js'
+import { noBuildingNear, inSpawnerRange } from '../movement.js'
 
 const { goals } = pathfinderPkg
 // Right by the spawner: blazes appear within 4 blocks of it, so most are in
@@ -36,8 +38,8 @@ const RECOVERED = 18
 const SPAWNER_RANGE = 16 // a spawner stops spawning with nobody this close
 const BLAZE_SHOOTS_FROM = 48
 const PATH_TIME_LIMIT_MS = 20_000
+const SPAWNER_CAMP = 40 // blocks from it, across: out of the way of its blazes, to get ready
 const CLIMB_BLOCKS = 16 // to build up to the spawner with, plus a block a block of height
-const STOCK_UP_MS = 30_000
 const CLEAR_OF_SPAWNER = 32 // done with the blazes: get this far from their spawner
 const LEAVE_LEG_MS = 15_000
 const DIG_TIME_LIMIT_MS = 3 * 60_000
@@ -54,8 +56,9 @@ export async function getBlazeRods (bot, count, { signal, log = () => {}, say = 
   const target = total ?? countItem(bot, 'blaze_rod') + count
   const spawner = await findBlazeSpawner(bot, { signal, log })
   // (The task restarts after every fight: say so the first time only.)
-  if (!spawner.equals(lastSpawner ?? spawner.offset(1, 0, 0))) say(`Found a blaze spawner at ${spawner}`)
+  if (!spawner.equals(lastSpawner ?? spawner.offset(1, 0, 0))) say(`Found a blaze spawner at ${at(spawner)}, ${whereTo(bot.entity.position, spawner)}`)
   lastSpawner = spawner
+  noBuildingNear(bot, spawner, SPAWNER_RANGE)
   const until = Date.now() + timeLimit
   while (countItem(bot, 'blaze_rod') < target) {
     signal?.throwIfAborted()
@@ -71,10 +74,10 @@ export async function getBlazeRods (bot, count, { signal, log = () => {}, say = 
       await pickUpDrops(bot, around, { signal, radius: DROPS_RADIUS, names: ['blaze_rod'], settle: 0 })
       continue
     }
-    if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log })
+    if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log, say })
     // Blazes come to us; the reflexes take them on. (A spawner takes 10 to 40 seconds between lots.)
     const have = countItem(bot, 'blaze_rod')
-    if (saidWaiting !== have) log(`At the spawner, waiting for more blazes (${have} of ${target} rods)`)
+    if (saidWaiting !== have) log(`Waiting for more blazes at ${at(bot.entity.position)} (the spawner is ${whereTo(bot.entity.position, spawner)}; ${have} of ${target} rods)`)
     saidWaiting = have
     await sleep(250, signal)
   }
@@ -107,14 +110,24 @@ export async function leaveSpawner (bot, { signal, log = () => {} } = {}) {
   }
 }
 
-// To the spawner: the pathfinder, or if that gets nowhere, dig toward it a
+// To the spawner: a stretch at a time while it's far off, then stock up on
+// blocks, and then the pathfinder, or if that gets nowhere, dig toward it a
 // few blocks at a time. (A fortress is walls and bridges high over lava;
 // from under one, a single search for the way up to its spawner kept timing
 // out, and the bot stood at the foot of a pillar for minutes.)
-async function goToSpawner (bot, spawner, { signal, log }) {
-  log(`Back to the spawner (${bot.entity.position.distanceTo(spawner).toFixed(0)} blocks off)`)
-  // Getting up to one takes blocks to build with (and covers use them up).
-  await stockUpBlocks(bot, CLIMB_BLOCKS + Math.max(0, spawner.y - bot.entity.position.y), { signal, log })
+export async function goToSpawner (bot, spawner, { signal, log, say }) {
+  await journeyTo(bot, spawner, { what: 'the blaze spawner', near: SPAWNER_CAMP, signal, log, say })
+  log(`To the spawner at ${at(spawner)}: I'm at ${at(bot.entity.position)}, it's ${whereTo(bot.entity.position, spawner)}`)
+  // Getting up to one takes blocks to build with, and so does walling
+  // ourselves in to heal. (The way there may have used them all up: it got
+  // there with none, and could only run when it was hurt.)
+  // Not within its range, though: it'd be making more blazes all the while.
+  if (inSpawnerRange(bot, undefined, 2) && !canTakeCover(bot)) {
+    log(`Too few blocks to wall myself in with (${coverBlocks(bot)}): out of the spawner's range to get some`)
+    await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNear(spawner.x, spawner.y, spawner.z, SPAWNER_RANGE + 4))).catch(() => signal?.throwIfAborted())
+  }
+  const want = CLIMB_BLOCKS + 2 * COVER_BLOCKS + Math.max(0, spawner.y - bot.entity.position.y)
+  if (!inSpawnerRange(bot) && coverBlocks(bot) < want * 0.75) await stockUpBlocks(bot, want, { signal, log })
   const timer = setTimeout(() => bot.pathfinder.setGoal(null), PATH_TIME_LIMIT_MS)
   try {
     await bot.pathfinder.goto(new goals.GoalNear(spawner.x, spawner.y, spawner.z, STAY_WITHIN))
@@ -128,33 +141,6 @@ async function goToSpawner (bot, spawner, { signal, log }) {
     signal?.throwIfAborted()
     log(`Couldn't get to the spawner: ${err.message}`)
   })
-}
-
-/**
- * Short of blocks to build with: dig netherrack close by (the Nether is made
- * of it) until we have `want`, or have tried for a while.
- */
-export async function stockUpBlocks (bot, want, { signal, log = () => {} } = {}) {
-  const have = coverBlocks(bot)
-  if (have >= want) return
-  const id = bot.registry.blocksByName.netherrack?.id
-  const safe = (block) => block && bot.pathfinder.movements?.safeToBreak?.(block) !== false
-  const blocks = bot.findBlocks({ matching: id, maxDistance: 10, count: (want - have) * 2 })
-    .map((pos) => bot.blockAt(pos)).filter(safe).slice(0, want - have)
-  if (blocks.length === 0) return
-  log(`Short of blocks (${have}): digging ${blocks.length} netherrack`)
-  let timer
-  const timeUp = new Promise((resolve) => { timer = setTimeout(() => resolve('time up'), STOCK_UP_MS) })
-  try {
-    if ((await Promise.race([bot.collectBlock.collect(blocks, { ignoreNoPath: true }), timeUp])) === 'time up') {
-      bot.collectBlock.targets?.clear()
-      bot.pathfinder.stop()
-    }
-  } catch {
-    signal?.throwIfAborted()
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /**
@@ -182,13 +168,18 @@ export async function findBlazeSpawner (bot, { signal, log = () => {} } = {}) {
   const visited = [bot.entity.position.clone()]
   let next = bricks
   for (let hop = 0; hop < FORTRESS_HOPS; hop++) {
-    await approach(bot, next, { signal, log, near: 6 }).catch((err) => { signal?.throwIfAborted(); log(`On through the fortress: ${err.message}`) })
+    await toBricks(bot, next, { signal, log }).catch((err) => { signal?.throwIfAborted(); log(`On through the fortress: ${err.message}`) })
     visited.push(bot.entity.position.clone())
     if (inSight()) return found(inSight())
     next = furthestPart(bot, visited)
     if (!next) break
   }
   throw new Error("I couldn't find the fortress's blaze spawner")
+}
+
+async function toBricks (bot, bricks, { signal, log }) {
+  await journeyTo(bot, bricks, { what: 'the fortress', signal, log })
+  await approach(bot, bricks, { signal, log, near: 6 })
 }
 
 // The bit of fortress (in sight) furthest from everywhere we've been, within reason.
