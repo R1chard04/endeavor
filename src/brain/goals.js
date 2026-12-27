@@ -16,7 +16,8 @@ import { coverBlocks } from '../skills/cover.js'
 import { wearingGold } from '../skills/mobs.js'
 import { hunt } from '../skills/hunt.js'
 import { hasBow, arrowsLeft } from '../skills/bow.js'
-import { goToNether, goHome, loadState, endState } from '../nether/travel.js'
+import { goToNether, goHome, endState } from '../nether/travel.js'
+import { loadState } from '../state.js'
 import { getBlazeRods, leaveSpawner } from '../nether/blaze.js'
 import { getEnderPearls } from '../nether/pearls.js'
 import { openEndPortal, goToEnd } from '../end/stronghold.js'
@@ -111,10 +112,13 @@ export function buildGoals (bot, { gather, log, say }) {
   // step re-pick the color we have the most wool for.
   const makeBed = async (signal) => {
     if (await fetchBed(bot, opts(signal))) return
+    // Wool from sheep. (One string short of making some, it went after spiders instead, down in the caves.)
+    const hunts = new Map(gather.hunts)
+    hunts.delete('string')
     for (let i = 0; i < 30 && !hasBed(bot); i++) {
       const wool = gather.groups.get('white_wool').members
         .reduce((best, w) => (countItem(bot, w) > countItem(bot, best) ? w : best), 'white_wool')
-      await obtain(bot, gather, wool.replace('_wool', '_bed'), 1, { ...opts(signal), steps: 1 })
+      await obtain(bot, { ...gather, hunts }, wool.replace('_wool', '_bed'), 1, { ...opts(signal), steps: 1 })
     }
     if (!hasBed(bot)) throw new Error("I couldn't put a bed together")
   }

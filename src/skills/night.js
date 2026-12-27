@@ -7,7 +7,9 @@ import { placeNearby, goNear, pickUp } from './stations.js'
 import { nearestHostile } from './combat.js'
 import { getAshore, inOrOnWater } from './swimming.js'
 import { pickUpDrops } from './drops.js'
-import { sleep, waitFor, at } from '../util.js'
+import { journeyTo } from './journey.js'
+import { loadState, saveState } from '../state.js'
+import { sleep, waitFor, at, across } from '../util.js'
 
 const { goals } = pathfinderPkg
 
@@ -77,11 +79,25 @@ export function hasBed (bot) {
   return Boolean(bedItem(bot)) || Boolean(freeBed(bot))
 }
 
-const leftBed = new WeakMap() // bot -> where we had to leave our bed
 const BED_DROPS = 8 // blocks
+const FAR_FROM_BED = 48 // walk back a stretch at a time from here on
+const TOO_FAR_FOR_BED = 400 // there'll be sheep closer than that
+
+// Where we had to leave our bed (in the state file: a restart used to make it
+// forget, and off it went looking for sheep after all).
+function leftBed () {
+  const bed = loadState().bed
+  return bed ? new Vec3(bed.x, bed.y, bed.z) : null
+}
+
+function noteLeftBed (pos) {
+  const { bed, ...state } = loadState()
+  if (pos) state.bed = { x: pos.x, y: pos.y, z: pos.z }
+  if (pos || bed) saveState(state)
+}
 
 /** Is there a bed of ours to go back for? */
-export const bedLeftBehind = (bot) => leftBed.has(bot) && !bedItem(bot)
+export const bedLeftBehind = (bot) => !bedItem(bot) && leftBed() !== null
 
 /**
  * Go back for the bed we had to leave (woken by a zombie, there are only a
@@ -89,11 +105,13 @@ export const bedLeftBehind = (bot) => leftBed.has(bot) && !bedItem(bot)
  * to go looking for sheep to make another, from deep underground.
  */
 export async function fetchBed (bot, { signal, log = () => {} } = {}) {
-  const spot = leftBed.get(bot)
+  const spot = leftBed()
   if (!spot) return false
-  if (bedItem(bot)) { leftBed.delete(bot); return true }
+  if (bedItem(bot)) { noteLeftBed(null); return true }
+  if (across(bot.entity.position, spot) > TOO_FAR_FOR_BED) { noteLeftBed(null); return false }
   log(`Going back for the bed I left at ${at(spot)}`)
   try {
+    if (across(bot.entity.position, spot) > FAR_FROM_BED) await journeyTo(bot, spot, { what: 'my bed', signal, log })
     await goNear(bot, spot, 2)
     if (bot.isABed(bot.blockAt(spot))) await pickUp(bot, bot.blockAt(spot), log)
     else await pickUpDrops(bot, spot, { signal, radius: BED_DROPS, names: bedBlockNames(bot) })
@@ -102,7 +120,7 @@ export async function fetchBed (bot, { signal, log = () => {} } = {}) {
     log(`Couldn't get back to my bed: ${err.message}`)
   }
   signal?.throwIfAborted()
-  leftBed.delete(bot)
+  noteLeftBed(null)
   return Boolean(bedItem(bot))
 }
 
@@ -153,7 +171,7 @@ export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
         await pickUp(bot, bed, log)
       } finally {
         clearTimeout(timer)
-        if (!bedItem(bot)) leftBed.set(bot, bed.position.clone())
+        if (!bedItem(bot)) noteLeftBed(bed.position)
       }
     }
   }

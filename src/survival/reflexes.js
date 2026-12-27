@@ -245,7 +245,7 @@ export class Reflexes {
 
     // At most once a minute: if the junk lands within reach and we pick it
     // back up, this would otherwise loop.
-    if (needsTidying(bot) && Date.now() - this.lastTidyAt > TIDY_EVERY_MS && !bot.currentWindow) {
+    if (needsTidying(bot, { busy: this.tasks.busy }) && Date.now() - this.lastTidyAt > TIDY_EVERY_MS && !bot.currentWindow) {
       return { name: 'throw away junk', priority: 20, run: (s) => this.tidy(s) }
     }
     return null

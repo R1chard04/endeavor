@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
-import { createMovements, guardEdges, adjustDrops } from './movement.js'
+import { createMovements, guardEdges, adjustDrops, learnStuckSteps } from './movement.js'
 import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir, fixBlockSearch, fixWallCollisions, fixHangingOverEdge } from './fixes.js'
 import { keepEyesDown } from './skills/gaze.js'
 import { logFights, recordAccidents } from './debug.js'
@@ -107,6 +107,7 @@ function connect () {
 
     bot.pathfinder.setMovements(createMovements(bot))
     guardEdges(bot)
+    learnStuckSteps(bot, log)
     adjustDrops(bot)
     // ENDEAVOR_DEBUG_PATH=1: log every route the pathfinder plans, and why it drops one.
     if (process.env.ENDEAVOR_DEBUG_PATH) {

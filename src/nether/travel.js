@@ -6,31 +6,15 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { waitFor, sleep, at, whereTo } from '../util.js'
 import { journeyTo } from '../skills/journey.js'
 import { approach } from '../skills/collect.js'
+import { loadState, saveState } from '../state.js'
 
 const { goals } = pathfinderPkg
-const STATE_FILE = process.env.ENDEAVOR_STATE ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.endeavor', 'state.json')
 const PORTAL_SEARCH = 64
 const TRAVEL_TIME_LIMIT_MS = 20_000 // standing in a portal takes 4 seconds; loading the other side, a few more
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
-
-export function loadState () {
-  try {
-    return JSON.parse(readFileSync(STATE_FILE, 'utf8'))
-  } catch {
-    return {}
-  }
-}
-
-function saveState (state) {
-  mkdirSync(dirname(STATE_FILE), { recursive: true })
-  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n')
-}
 
 /** What we know about the End: { sightings, stronghold, portal, empty, bed, open, slain } (see src/end/). */
 export const endState = () => loadState().end ?? {}

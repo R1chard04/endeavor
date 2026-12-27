@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
-import { keepAfloat, isSubmerged, reachableInWater, waterFlow, upstreamYaw, keysToward, upstreamSource, dryLand, getAshore } from '../src/skills/swimming.js'
+import { keepAfloat, isSubmerged, reachableInWater, waterFlow, upstreamYaw, keysToward, upstreamSource, dryLand, getAshore, digOut } from '../src/skills/swimming.js'
 
 // A world with water up to (not including) y = 63, like a lake whose surface is at 63.
 const SURFACE = 63
@@ -145,4 +145,29 @@ test('with no land in sight it says so, and on dry land it stays put', async () 
   Object.assign(dry.entity, { isInWater: false, onGround: true, position: new Vec3(0.5, 64, 0.5) })
   await getAshore(dry)
   assert.equal(dry.went.length, 0)
+})
+
+test('floating in a flooded hole with rock all round and overhead: digs a ledge to climb out onto (it had no moves at all)', async () => {
+  const dug = []
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  // One block of water at y = 10, air at 11, rock everywhere else; to the east, the way is lava.
+  const nameAt = (p) => (dug.includes(key(p)) ? 'air' : p.x === 0 && p.z === 0 && (p.y === 9 || p.y === 10) ? 'water' : p.x === 0 && p.z === 0 && p.y === 11 ? 'air' : 'deepslate')
+  const bot = {
+    entity: { position: new Vec3(0.5, 10.2, 0.5), isInWater: true, height: 1.8 },
+    blockAt: (p) => ({ name: nameAt(p), position: p, boundingBox: nameAt(p) === 'deepslate' ? 'block' : 'empty' }),
+    pathfinder: { bestHarvestTool: () => null, movements: { safeToBreak: (b) => b.position.x !== 1 } },
+    dig: async (b) => { dug.push(key(b.position)) }
+  }
+  assert.equal(await digOut(bot), true)
+  assert.deepEqual(dug, ['0,12,0', '-1,11,0', '-1,12,0'], 'over our head, then room on the west bank')
+  // A lake over the roof: digging would let it in on us.
+  dug.length = 0
+  const { blockAt } = bot
+  bot.blockAt = (p) => (p.y === 13 ? { name: 'water', position: p, boundingBox: 'empty' } : blockAt(p))
+  assert.equal(await digOut(bot), false)
+  assert.deepEqual(dug, [])
+  bot.blockAt = blockAt
+  bot.entity.isInWater = false
+  bot.entity.onGround = true
+  assert.equal(await digOut(bot), false, 'on dry land: nothing to do')
 })

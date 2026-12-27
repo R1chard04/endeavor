@@ -1,8 +1,9 @@
 // Collect items by finding the blocks that drop them, walking over, breaking
 // them and picking up the drops. Stage 1 (wood) is this skill on its own.
 
-import { countItem, tossJunk, junkToToss } from './inventory.js'
+import { countItem, tossJunk, tidyUp } from './inventory.js'
 import { explore } from './explore.js'
+import { goUp } from './surface.js'
 import { lightUpIfDark } from './light.js'
 import { castObsidian, castRatherThanMine, lavaOnlyBelow, mineObsidianOverLava } from './obsidian.js'
 import { fillBucket, findStillWater } from './buckets.js'
@@ -25,6 +26,8 @@ const FAR = 16
 const LEG = 8
 const LEG_TIME_LIMIT_MS = 60_000
 const APPROACH_TIME_LIMIT_MS = 6 * 60_000
+// Found underground just as well: no need to go up to the surface for these.
+const UNDERGROUND_TOO = /_ore$|stone|deepslate|granite|diorite|andesite|tuff|gravel|dirt|obsidian/
 const NEXT_TO = 2 // close enough that digging has opened up a side of the block
 
 /**
@@ -80,6 +83,8 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
       await goDown(bot, depth, signal)
       continue
     }
+    // Trees and such grow outside: no use looking for them in a cave.
+    if (!block && !blockNames.some((n) => UNDERGROUND_TOO.test(n)) && await goUp(bot, { signal, log, what })) continue
     if (!block) {
       if (explores >= MAX_EXPLORES) throw new Error(`I couldn't find any ${what} around here`)
       explores++
@@ -179,14 +184,6 @@ async function collectWithTimeout (bot, targets, signal) {
     clearInterval(watch)
     signal?.removeEventListener('abort', onAbort)
   }
-}
-
-// Throw away mined junk as we go, behind us: it's no use to us, and every
-// kind of it takes up a slot of its own.
-async function tidyUp (bot, log) {
-  if (junkToToss(bot.inventory.items()).length === 0) return
-  const tossed = await tossJunk(bot, { behind: true }).catch(() => 0)
-  if (tossed > 0) log(`Threw away ${tossed} junk`)
 }
 
 // Dig down to about `y`, slanting like a staircase (the pathfinder finds

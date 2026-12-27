@@ -12,7 +12,8 @@ import { Vec3 } from 'vec3'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
-const { rememberPortal, rememberedPortal, findPortal, travelThroughPortal, goHome, loadState, rememberPlace, recallPlace } = await import('../src/nether/travel.js')
+const { rememberPortal, rememberedPortal, findPortal, travelThroughPortal, goHome, rememberPlace, recallPlace } = await import('../src/nether/travel.js')
+const { loadState } = await import('../src/state.js')
 const registry = minecraftData(MC_VERSION)
 
 /** A bot by a portal at (5, 64, 0); stepping into it takes it to `to`, arriving at (1, 70, 1). */

@@ -38,6 +38,13 @@ test('throws junk away before the inventory is anywhere near full', async () => 
   const bot = (free) => ({ inventory: { emptySlotCount: () => free, items: () => [{ name: 'granite', count: 5 }] } })
   assert.equal(needsTidying(bot(10)), true, '10 slots free, and some granite: out it goes')
   assert.equal(needsTidying(bot(20)), false, 'plenty of room: no need yet')
+  assert.equal(needsTidying(bot(6), { busy: true }), false, "but no stopping work for it (it did every 30 seconds, for one bit of tuff)")
+  assert.equal(needsTidying(bot(1), { busy: true }), true, 'unless there is hardly any room left')
+})
+
+test('what it brought back from the Nether goes too, but not what it needs or builds with', () => {
+  const toss = junkToToss(stacks(['soul_sand', 7], ['nether_brick_fence', 5], ['warped_roots', 9], ['warped_nylium', 2], ['nether_bricks', 87], ['blaze_rod', 7], ['ender_pearl', 12], ['string', 11], ['bow', 1]))
+  assert.deepEqual(toss.map((t) => `${t.count} ${t.name}`), ['7 soul_sand', '5 nether_brick_fence', '9 warped_roots', '2 warped_nylium', '23 nether_bricks'])
 })
 
 test('throws junk behind it, back the way it came', async () => {

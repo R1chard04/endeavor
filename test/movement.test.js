@@ -9,7 +9,7 @@ import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { Vec3 } from 'vec3'
-import { createMovements, planRoute, blocksPlaced, noBuildingNear, inSpawnerRange } from '../src/movement.js'
+import { createMovements, planRoute, blocksPlaced, noBuildingNear, inSpawnerRange, learnStuckSteps } from '../src/movement.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -316,4 +316,32 @@ test('builds within range of a blaze spawner only as a last resort', () => {
   noBuildingNear(bot, new Vec3(50, 66, 0), 16)
   assert.equal(bridge().cost, before.cost, 'further off, as usual')
   assert.equal(inSpawnerRange(bot), false)
+})
+
+test('got stuck on a step: plans around it for a while (it planned the same one again, over and over)', () => {
+  const bot = Object.assign(new EventEmitter(), fakeBot((p) => (p.y < 64 ? 'stone' : 'air')))
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  bot.pathfinder.movements = createMovements(bot)
+  learnStuckSteps(bot)
+  const step = () => movesTo(bot.pathfinder.movements.getNeighbors(at(0, 64, 0)), 1, 64, 1).length
+  assert.equal(step(), 1)
+  const path = [{ x: 1.5, y: 64, z: 1.5 }]
+  bot.emit('path_update', { path })
+  bot.emit('path_reset', 'block_updated')
+  assert.equal(step(), 1, 'a change of plan is no reason')
+  bot.emit('path_update', { path })
+  bot.emit('path_reset', 'stuck')
+  assert.equal(step(), 0)
+  assert.equal(movesTo(bot.pathfinder.movements.getNeighbors(at(0, 64, 0)), 1, 64, 0).length, 1, 'other steps are fine')
+  assert.equal(movesTo(bot.pathfinder.movements.getNeighbors(at(1, 64, 0)), 1, 64, 1).length, 1, 'and so is getting there from elsewhere')
+})
+
+test('digging up from deep down: not into an underground lake if there is a way round (it was washed up under its roof, and drowned)', () => {
+  // Solid rock with a lake over it to the west: the block up there would let it in.
+  const world = (p) => (p.x <= -1 && p.y >= 67 ? 'water' : p.x === 0 && p.z === 0 && (p.y === 64 || p.y === 65) ? 'air' : 'dirt')
+  const movements = createMovements(fakeBot(world))
+  const costUp = (x) => movesTo(movements.getNeighbors(at(0, 64, 0)), x, 65, 0)[0].cost
+  assert.ok(costUp(-1) - costUp(1) < 1, 'usually it makes no difference (ore is often by water)')
+  movements.keepDry = true
+  assert.ok(costUp(-1) - costUp(1) > 50)
 })

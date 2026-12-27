@@ -11,6 +11,7 @@
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
+import { wouldFlood } from '../movement.js'
 
 const { goals } = pathfinderPkg
 
@@ -234,6 +235,39 @@ export async function getAshore (bot, { signal, log = () => {} } = {}) {
   log(`Getting out of the water, to ${spots[0]}`)
   await bot.pathfinder.goto(new goals.GoalCompositeAny(spots.map((p) => new goals.GoalBlock(p.x, p.y, p.z))))
   signal?.throwIfAborted()
+}
+
+const DIG_OUT_MS = 60_000 // (digging while floating is 5 to 25 times slower)
+
+/**
+ * Floating with no way out: a flooded hole or tunnel too low to climb out of.
+ * The pathfinder won't dig while it's swimming, so dig a ledge into the bank
+ * beside us, with room to climb onto it (never into other water: that flooded
+ * the hole, and drowned it). Resolves to true if there's one now.
+ */
+export async function digOut (bot, { signal, log = () => {} } = {}) {
+  if (!inOrOnWater(bot) || !deepWater(bot)) return false
+  const p = bot.entity.position.floored()
+  const feet = isWaterBlock(bot.blockAt(p)) ? p : p.offset(0, -1, 0)
+  const solid = (pos) => bot.blockAt(pos)?.boundingBox === 'block'
+  const { movements } = bot.pathfinder
+  const ledges = SIDES.map(([dx, dz]) => {
+    const inWay = [feet.offset(0, 2, 0), feet.offset(dx, 1, dz), feet.offset(dx, 2, dz)].filter(solid)
+    return { bank: feet.offset(dx, 0, dz), inWay }
+  }).filter(({ bank, inWay }) => solid(bank) && inWay.length > 0 && inWay.every((pos) => movements.safeToBreak(bot.blockAt(pos)) && !wouldFlood(bot, pos)))
+  const ledge = ledges.sort((a, b) => a.inWay.length - b.inWay.length)[0]
+  if (!ledge) return false
+  log(`No way out of the water at ${feet}: digging a ledge into the bank`)
+  const until = Date.now() + DIG_OUT_MS
+  for (const pos of ledge.inWay) {
+    signal?.throwIfAborted()
+    if (Date.now() > until) return false
+    const block = bot.blockAt(pos)
+    const tool = bot.pathfinder.bestHarvestTool(block)
+    if (tool) await bot.equip(tool, 'hand')
+    await bot.dig(block, true)
+  }
+  return true
 }
 
 /** In the water, or at the top of a bob, just clear of it (for a moment that doesn't count as in it). */

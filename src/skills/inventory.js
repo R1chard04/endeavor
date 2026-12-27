@@ -30,18 +30,27 @@ const JUNK = new Set([
   'glow_lichen', 'small_dripleaf', 'big_dripleaf', 'spore_blossom', 'cobweb', 'smooth_basalt',
   'basalt', 'clay_ball', 'bone', 'rotten_flesh', 'spider_eye', 'dead_bush', 'short_grass', 'fern',
   // No use for these yet: no enchanting, no TNT.
-  'lapis_lazuli', 'gunpowder', 'amethyst_shard', 'red_sand', 'mossy_cobblestone'
+  'lapis_lazuli', 'gunpowder', 'amethyst_shard', 'red_sand', 'mossy_cobblestone',
+  // Brought back from the Nether: a third of the inventory, all the way to the End.
+  'soul_sand', 'soul_soil', 'nether_brick_fence', 'warped_nylium', 'crimson_nylium',
+  'warped_wart_block', 'nether_wart_block', 'shroomlight', 'warped_roots', 'crimson_roots', 'nether_sprouts',
+  'warped_fungus', 'crimson_fungus', 'twisting_vines', 'weeping_vines', 'magma_block'
 ])
 const TOOL_TIERS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
 const TOOL_KINDS = ['pickaxe', 'axe', 'shovel', 'sword', 'hoe']
 const OUTGROWN_BELOW = TOOL_TIERS.indexOf('iron') // once it holds iron or better, tools below that are junk
 // (Netherrack is what it builds with in the Nether: it used to throw it all
 // away, and ran out of blocks to climb up to a blaze spawner with.)
-const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 16, netherrack: 64 }
+const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 16, netherrack: 64, nether_bricks: 64 }
 // Throw junk away once fewer slots than this are free. Each kind of junk
 // takes a slot of its own (granite, diorite, tuff, gravel...), so mining
 // soon fills the inventory with it.
 const MIN_FREE_SLOTS = 12
+// No stopping work for it though, unless there's hardly any room left: that
+// throws junk away as it goes. (With its gear for the End it always had fewer
+// than 12 free, and every bit of tuff it picked up made it start its search
+// for sheep over again, every 30 seconds.)
+const HARDLY_ANY_ROOM = 2
 
 /** What to throw away from a list of items, as [{ name, count }]. */
 export function junkToToss (items) {
@@ -68,9 +77,19 @@ function outgrownTools (names) {
   return outgrown
 }
 
-/** Is the inventory getting full, with junk we could throw away? */
-export function needsTidying (bot) {
-  return bot.inventory.emptySlotCount() < MIN_FREE_SLOTS && junkToToss(bot.inventory.items()).length > 0
+/** Is the inventory getting full, with junk we could throw away? (With a job to stop for it: is it all but full?) */
+export function needsTidying (bot, { busy = false } = {}) {
+  return bot.inventory.emptySlotCount() < (busy ? HARDLY_ANY_ROOM : MIN_FREE_SLOTS) && junkToToss(bot.inventory.items()).length > 0
+}
+
+/**
+ * Throw junk away as we go, behind us: mined stone and such is no use to us,
+ * and every kind of it takes up a slot of its own.
+ */
+export async function tidyUp (bot, log = () => {}) {
+  if (junkToToss(bot.inventory.items()).length === 0) return
+  const tossed = await tossJunk(bot, { behind: true }).catch(() => 0)
+  if (tossed > 0) log(`Threw away ${tossed} junk`)
 }
 
 /**

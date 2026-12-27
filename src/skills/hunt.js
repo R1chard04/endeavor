@@ -2,10 +2,12 @@
 
 import { attack } from './combat.js'
 import { explore } from './explore.js'
+import { goUp, underground } from './surface.js'
 import { countItem } from './inventory.js'
 import { pickUpDrops } from './drops.js'
 
 const SEARCH_RADIUS = 48
+const SAME_CAVE = 12 // underground: any further off, and it's most likely up in the open, with rock between us
 const MAX_EXPLORES = 6
 
 /**
@@ -16,16 +18,34 @@ const MAX_EXPLORES = 6
 export async function hunt (bot, mobs, items, count, { signal, log = () => {} } = {}) {
   const target = countItem(bot, items) + count
   const gaveUpOn = new Set()
+  let secondTry = false
   let explores = 0
+  let noWayUp = false
 
   while (countItem(bot, items) < target) {
     signal?.throwIfAborted()
+    // Animals live outside: up there first. (It went for sheep on the grass 20
+    // blocks above its cave, one after another, and got to none.)
+    const below = !noWayUp && underground(bot)
+    const radius = below ? SAME_CAVE : SEARCH_RADIUS
     const prey = bot.nearestEntity((e) =>
       mobs.includes(e.name) && !gaveUpOn.has(e.id) && !isBaby(bot, e) && !isNamed(bot, e) &&
-      e.position.distanceTo(bot.entity.position) <= SEARCH_RADIUS)
+      e.position.distanceTo(bot.entity.position) <= radius)
 
     if (!prey) {
       const what = mobs.length > 2 ? 'animals to hunt' : mobs.join(' or ')
+      if (below) {
+        noWayUp = !(await goUp(bot, { signal, log, what }))
+        continue
+      }
+      // The ones we couldn't get to may have come down off their hill by now, or
+      // we're standing better. (With one sheep to go, it left the third right
+      // there, and walked 250 blocks to look for another.)
+      if (gaveUpOn.size > 0 && !secondTry) {
+        secondTry = true
+        gaveUpOn.clear()
+        continue
+      }
       if (explores >= MAX_EXPLORES) throw new Error(`I couldn't find any ${what} around here`)
       explores++
       log(`No ${what} in sight. Exploring (${explores}/${MAX_EXPLORES})...`)
@@ -40,6 +60,7 @@ export async function hunt (bot, mobs, items, count, { signal, log = () => {} } 
       continue
     }
     explores = 0
+    secondTry = false
     await pickUpDrops(bot, prey.position, { signal })
   }
 }

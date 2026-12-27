@@ -90,6 +90,17 @@ export function createMovements (bot) {
   const movements = new Movements(bot)
   movements.exclusionAreasPlace.push((block) => (block?.position && inSpawnerRange(bot, block.position) ? BUILD_BY_SPAWNER_COST : 0))
   movements.exclusionAreasStep.push(breathCost(bot))
+  // Digging up from deep down (surface.js): not into an underground lake, nor
+  // through water at all if there's another way. (It opened one up over its
+  // head, was washed up under the roof of it, and drowned.)
+  movements.keepDry = false
+  // (These count for blocks it has to break on the way too.)
+  movements.exclusionAreasStep.push((block) => {
+    if (!movements.keepDry || !block?.position) return 0
+    if (isWater(block)) return SWIM_COST
+    return block.physical && SIDES.some(([dx, dy, dz]) => dy >= 0 && isWater(movements.getBlock(block.position, dx, dy, dz))) ? OPENS_WATER_COST : 0
+  })
+  movements.stuckSteps = new Map() // 'from>to' -> until when not to try that again (see learnStuckSteps)
   movements.allowParkour = false // fewer falls into ravines
   // No sprinting either. With it the pathfinder sprint-jumps wherever its
   // physics guess says it'll land: in play it hopped about like it was trying
@@ -144,9 +155,11 @@ export function createMovements (bot) {
     // Flowing water pushes the bot off its route: go around it if that's not far.
     for (const move of moves) if (flowingWater(movements.getBlock(move, 0, 0, 0))) move.cost += CURRENT_COST
     // A drop that hurts (more than 3) only if there's no better way.
+    const { stuckSteps } = movements
     for (const move of moves) if (node.y - move.y > SAFE_DROP) move.cost += (node.y - move.y - SAFE_DROP) * HURTING_DROP_COST
     let fromFloating = null
     return moves.filter((move) => {
+      if (stuckSteps.size > 0 && stuckSteps.get(stepKey(node, move)) > Date.now()) return false
       if (cutsLavaCorner(node, move) || overOpenCorner(node, move)) return false
       if (besideLava(move)) move.cost += move.y < node.y ? LANDING_BESIDE_LAVA_COST : lavaRound(move) ? LAVA_AT_OUR_FEET_COST : BESIDE_LAVA_COST
       const floating = floatingFloor(move)
@@ -239,6 +252,12 @@ export function createMovements (bot) {
   return movements
 }
 
+const OPENS_WATER_COST = 80
+const SWIM_COST = 4
+
+/** Is there water above or beside a block, that would come in if we broke it? */
+export const wouldFlood = (bot, pos) => SIDES.some(([dx, dy, dz]) => dy >= 0 && isWater(bot.blockAt(pos.offset(dx, dy, dz))))
+
 // Water, and the plants that only grow in it (you swim through those too).
 const WATERY = new Set(['water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
 export const isWater = (block) => WATERY.has(block?.name)
@@ -310,6 +329,35 @@ export function waterMoves (movements, node, existing = []) {
     moves.push(new Move(x, node.y + 1, z, node.remainingBlocks - 1, 1 + swimCost + movements.placeCost, [], [step]))
   }
   return moves
+}
+
+const STUCK_STEP_MS = 3 * 60_000
+const cell = ({ x, y, z }) => `${Math.floor(x)},${Math.floor(y + 0.01)},${Math.floor(z)}`
+const stepKey = (from, to) => `${cell(from)}>${cell(to)}`
+
+/**
+ * Remember the steps we got stuck on, and plan around them for a while. The
+ * pathfinder just forgets its route after 3.5 seconds of standing still, and
+ * then plans the very same step again (seen live: beside a waterfall, for as
+ * long as the job lasted).
+ */
+export function learnStuckSteps (bot, log = () => {}) {
+  let path = []
+  bot.on('path_update', (results) => { path = results.path ?? [] })
+  bot.on('path_reset', (reason) => {
+    const next = path[0]
+    path = []
+    const steps = bot.pathfinder?.movements?.stuckSteps
+    if (reason !== 'stuck' || !next || !steps) return
+    const now = Date.now()
+    for (const [key, until] of steps) if (until < now) steps.delete(key)
+    const from = bot.entity.position
+    if (cell(from) === cell(next)) return
+    steps.set(stepKey(from, next), now + STUCK_STEP_MS)
+    if (bot.entity.isInWater) steps.set(stepKey(from.offset(0, -1, 0), next), now + STUCK_STEP_MS) // (bobbing up, it plans from a block lower)
+    log(`Couldn't make the step from (${cell(from)}) to (${cell(next)}): going another way`)
+  })
+  bot.on('path_stop', () => { path = [] })
 }
 
 /**

@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
 import { isNight, nightNumber, danger, sleepInBed, fetchBed, bedLeftBehind, hasBed } from '../src/skills/night.js'
+import { loadState, saveState } from '../src/state.js'
 import { Bedtime } from '../src/survival/bedtime.js'
 import { MC_VERSION } from '../src/config.js'
 
@@ -153,6 +154,29 @@ test("the bed it left is gone when it gets back: doesn't look for it again", asy
   setTimeout(() => zombieComes.abort(new Error('fight zombie')), 100)
   await assert.rejects(sleepInBed(bot, { signal: zombieComes.signal }))
   bot.entities = {}
+  assert.equal(await fetchBed(bot), false)
+  assert.equal(bedLeftBehind(bot), false)
+})
+
+test('remembers the bed it left over a restart', async () => {
+  const bot = sleeperBot()
+  const zombieComes = new AbortController()
+  setTimeout(() => zombieComes.abort(new Error('fight zombie')), 100)
+  await assert.rejects(sleepInBed(bot, { signal: zombieComes.signal }))
+  const again = sleeperBot() // a new bot, same state file
+  again.inventory.items = () => []
+  assert.equal(bedLeftBehind(again), true)
+  saveState({ portals: { overworld: { x: 1, y: 2, z: 3 } }, bed: loadState().bed })
+  again.entities = {}
+  assert.equal(await fetchBed(again), false, "(it's gone, in this test)")
+  assert.deepEqual(loadState(), { portals: { overworld: { x: 1, y: 2, z: 3 } } }, 'forgets the bed, and only that')
+})
+
+test('a bed left very far away: finds sheep instead of walking back', async () => {
+  saveState({ bed: { x: 900, y: 64, z: 0 } })
+  const bot = sleeperBot()
+  bot.inventory.items = () => []
+  bot.pathfinder.goto = async () => { throw new Error("shouldn't go") }
   assert.equal(await fetchBed(bot), false)
   assert.equal(bedLeftBehind(bot), false)
 })

@@ -1,0 +1,100 @@
+{
+  "world": "flat",
+  "about": "Restarted after leaving its bed 70 blocks away (all it knows is what's in the state file): goes back for it",
+  "state": {
+    "bed": {
+      "x": 70,
+      "y": -60,
+      "z": 0
+    }
+  },
+  "steps": [
+    {
+      "console": "difficulty easy"
+    },
+    {
+      "console": "gamerule spawn_mobs false"
+    },
+    {
+      "console": "gamemode spectator Tester"
+    },
+    {
+      "console": "kill @e[type=!player]"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Tester 40.5 -58 0.5"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Endeavor 0.5 -60 0.5"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "console": "setblock 70 -60 0 minecraft:red_bed[part=foot,facing=east]"
+    },
+    {
+      "console": "setblock 71 -60 0 minecraft:red_bed[part=head,facing=east]"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "item replace entity Endeavor armor.chest with minecraft:iron_chestplate"
+    },
+    {
+      "console": "item replace entity Endeavor weapon.offhand with minecraft:shield"
+    },
+    {
+      "console": "give Endeavor minecraft:diamond_pickaxe"
+    },
+    {
+      "console": "give Endeavor minecraft:iron_sword"
+    },
+    {
+      "console": "give Endeavor minecraft:cooked_beef 32"
+    },
+    {
+      "console": "give Endeavor minecraft:torch 16"
+    },
+    {
+      "console": "effect give Endeavor minecraft:instant_health 1 5 true"
+    },
+    {
+      "console": "effect give Endeavor minecraft:saturation 1 10 true"
+    },
+    {
+      "console": "time set 1000"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!auto"
+    },
+    {
+      "trace": 60,
+      "every": 10,
+      "untilLog": "Next: (?!make a bed)"
+    },
+    {
+      "check": "remembered it",
+      "inLog": "Going back for the bed I left at \\(70, -60, 0\\)"
+    },
+    {
+      "check": "has its bed",
+      "console": "execute if items entity Endeavor container.* minecraft:red_bed",
+      "expect": "Test passed"
+    },
+    {
+      "check": "no need for wool",
+      "notInLog": "Hunt sheep"
+    },
+    {
+      "chat": "!auto off"
+    }
+  ]
+}
