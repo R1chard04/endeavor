@@ -2,7 +2,7 @@
 // inventory's 2x2 grid. Bigger ones need a crafting table: the bot uses one
 // nearby, or places its own and picks it back up afterwards.
 
-import { countItem } from './inventory.js'
+import { countItem, tossJunk } from './inventory.js'
 import { findStation, getStation, goNear, pickUp } from './stations.js'
 import { waitFor, sleep } from '../util.js'
 
@@ -38,6 +38,9 @@ export async function craft (bot, itemName, times, { signal, log = () => {} } = 
       if (!recipe) throw new Error(`I'm missing ingredients for ${item.displayName}`)
       const inGrid = !recipe.requiresTable
       if (inGrid) await clearGrid(bot)
+      // What we make needs somewhere to go. (With every slot taken, two blaze
+      // powder vanished, and it went back to the Nether for another rod.)
+      if (bot.inventory.emptySlotCount() === 0) await tossJunk(bot)
       const before = countItem(bot, itemName)
       try {
         await bot.craft(recipe, 1, recipe.requiresTable ? table : null)

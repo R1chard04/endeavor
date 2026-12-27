@@ -10,7 +10,7 @@
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { countItem } from '../skills/inventory.js'
 import { pickUpDrops, dropsNear } from '../skills/drops.js'
-import { leaveAlone } from '../skills/mobs.js'
+import { leaveAlone, fightFor } from '../skills/mobs.js'
 import { spot, scoutFor } from './scout.js'
 import { rememberPlace, recallPlace, forgetPlace } from './travel.js'
 import { approach } from '../skills/collect.js'
@@ -60,26 +60,31 @@ export async function getBlazeRods (bot, count, { signal, log = () => {}, say = 
   lastSpawner = spawner
   noBuildingNear(bot, spawner, SPAWNER_RANGE)
   const until = Date.now() + timeLimit
-  while (countItem(bot, 'blaze_rod') < target) {
-    signal?.throwIfAborted()
-    if (Date.now() > until) throw new Error(`I only got ${countItem(bot, 'blaze_rod') - (target - count)} of ${count} blaze rods in time`)
-    // Healing takes food: without any, stop while we can still get home.
-    if (bot.health < RECOVER_BELOW && !bestFood(bot)) throw new Error("I'm out of food and hurt: I need to go home and eat")
-    if (bot.health < RECOVER_BELOW) await recover(bot, spawner, { signal, log })
-    // Rods first, wherever the fight took us, then back to the spawner. Only
-    // rods: it used to go round for every bit of junk it had thrown away too.
-    const around = [bot.entity.position.clone(), spawner].find((spot) => dropsNear(bot, spot, DROPS_RADIUS, ['blaze_rod']).length > 0)
-    if (around) {
-      log('Picking up blaze rods')
-      await pickUpDrops(bot, around, { signal, radius: DROPS_RADIUS, names: ['blaze_rod'], settle: 0 })
-      continue
+  fightFor(bot, 'blaze_rod', target)
+  try {
+    while (countItem(bot, 'blaze_rod') < target) {
+      signal?.throwIfAborted()
+      if (Date.now() > until) throw new Error(`I only got ${countItem(bot, 'blaze_rod') - (target - count)} of ${count} blaze rods in time`)
+      // Healing takes food: without any, stop while we can still get home.
+      if (bot.health < RECOVER_BELOW && !bestFood(bot)) throw new Error("I'm out of food and hurt: I need to go home and eat")
+      if (bot.health < RECOVER_BELOW) await recover(bot, spawner, { signal, log })
+      // Rods first, wherever the fight took us, then back to the spawner. Only
+      // rods: it used to go round for every bit of junk it had thrown away too.
+      const around = [bot.entity.position.clone(), spawner].find((spot) => dropsNear(bot, spot, DROPS_RADIUS, ['blaze_rod']).length > 0)
+      if (around) {
+        log('Picking up blaze rods')
+        await pickUpDrops(bot, around, { signal, radius: DROPS_RADIUS, names: ['blaze_rod'], settle: 0 })
+        continue
+      }
+      if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log, say })
+      // Blazes come to us; the reflexes take them on. (A spawner takes 10 to 40 seconds between lots.)
+      const have = countItem(bot, 'blaze_rod')
+      if (saidWaiting !== have) log(`Waiting for more blazes at ${at(bot.entity.position)} (the spawner is ${whereTo(bot.entity.position, spawner)}; ${have} of ${target} rods)`)
+      saidWaiting = have
+      await sleep(250, signal)
     }
-    if (bot.entity.position.distanceTo(spawner) > STAY_WITHIN + 2) await goToSpawner(bot, spawner, { signal, log, say })
-    // Blazes come to us; the reflexes take them on. (A spawner takes 10 to 40 seconds between lots.)
-    const have = countItem(bot, 'blaze_rod')
-    if (saidWaiting !== have) log(`Waiting for more blazes at ${at(bot.entity.position)} (the spawner is ${whereTo(bot.entity.position, spawner)}; ${have} of ${target} rods)`)
-    saidWaiting = have
-    await sleep(250, signal)
+  } finally {
+    if (!signal?.aborted) fightFor(bot, null) // (a fight interrupts us: we carry on after it)
   }
 }
 

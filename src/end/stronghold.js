@@ -13,6 +13,7 @@ import { countItem } from '../skills/inventory.js'
 import { pickUpDrops } from '../skills/drops.js'
 import { journeyTo } from '../skills/journey.js'
 import { approach } from '../skills/collect.js'
+import { goUp, outside } from '../skills/surface.js'
 import { placeNearby } from '../skills/stations.js'
 import { endState, noteEnd } from '../nether/travel.js'
 import { sleep, waitFor, at, whereTo, across } from '../util.js'
@@ -22,7 +23,10 @@ export const FRAMES = 12
 const EYE = 'ender_eye'
 const EYE_SHOWS_MS = 2000
 const EYE_FLIES_MS = 6000 // about 4 seconds, then it drops or shatters
+const EYE_DROPS_MS = 1500
 const EYE_LANDS = 16 // blocks round where it stopped (it drops from 8 up)
+const EYE_LIES_MS = 5 * 60_000 // then it's gone, like anything left lying
+const EYE_WITHIN = 64 // go back for it from this far
 const RIGHT_HERE = 11 // it flies 12 blocks, or less if the stronghold is closer than that
 const SIDESTEP = 96 // blocks to the side for the second throw
 const LEAST_SIDESTEP = 32 // closer to the first line than this, they cross too vaguely
@@ -44,11 +48,17 @@ const v = (p) => (p ? new Vec3(p.x, p.y, p.z) : null)
 /**
  * Throw an eye of ender and watch where it goes. Resolves to a sighting:
  * { x, z, dx, dz } (where we threw it, and which way it went), or
- * { here: true, x, z } if the stronghold is right around us.
+ * { here: true, x, z } if the stronghold is right around us. Only from out
+ * in the open: it flies through rock, and drops where we can't get it back.
+ * @param opts.seen - called with the sighting as soon as there is one, before
+ *   we go and pick the eye up (a fight on the way there lost it)
  */
-export async function throwEye (bot, { signal, log = () => {} } = {}) {
+export async function throwEye (bot, { signal, log = () => {}, seen = () => {} } = {}) {
+  if (!bot.inventory.items().some((i) => i.name === EYE)) throw new Error("I don't have an eye of ender to throw")
+  await goUp(bot, { signal, log, why: 'No throwing eyes of ender in here', open: true })
+  if (!outside(bot)) throw new Error("I couldn't get out into the open to throw an eye of ender")
   const item = bot.inventory.items().find((i) => i.name === EYE)
-  if (!item) throw new Error("I don't have an eye of ender to throw")
+  const had = countItem(bot, EYE)
   bot.pathfinder.setGoal(null)
   await bot.equip(item, 'hand')
   // Up, so that it's not used on something in front of us.
@@ -60,6 +70,7 @@ export async function throwEye (bot, { signal, log = () => {} } = {}) {
   try {
     bot.activateItem()
     if (!(await waitFor(bot, () => eye !== null, EYE_SHOWS_MS, signal))) throw new Error("The eye of ender didn't fly")
+    noteEnd({ thrown: true })
     from = eye.position.clone()
     last = from
     await waitFor(bot, () => {
@@ -69,12 +80,26 @@ export async function throwEye (bot, { signal, log = () => {} } = {}) {
   } finally {
     bot.off('entitySpawn', onSpawn)
   }
-  await pickUpDrops(bot, last, { signal, radius: EYE_LANDS, names: [EYE], settle: 1500 })
   const flew = across(from, last)
-  if (flew < RIGHT_HERE) return { here: true, x: last.x, z: last.z }
-  const sighting = { x: from.x, z: from.z, dx: (last.x - from.x) / flew, dz: (last.z - from.z) / flew }
-  log(`The eye of ender flew ${whereTo(from, from.offset(sighting.dx * 1000, 0, sighting.dz * 1000)).replace(/^\d+ blocks/, 'off')} from ${at(from)}`)
+  const here = flew < RIGHT_HERE
+  const sighting = here ? { here, x: last.x, z: last.z } : { x: from.x, z: from.z, dx: (last.x - from.x) / flew, dz: (last.z - from.z) / flew }
+  noteEnd({ landed: { x: last.x, y: last.y, z: last.z, at: Date.now() } })
+  seen(sighting)
+  if (!here) log(`The eye of ender flew ${whereTo(from, from.offset(sighting.dx * 1000, 0, sighting.dz * 1000)).replace(/^\d+ blocks/, 'off')} from ${at(from)}`)
+  await fetchEye(bot, { signal, settle: EYE_DROPS_MS })
+  const left = countItem(bot, EYE)
+  log(left >= had ? `Got the eye of ender back: ${left} left` : `The eye of ender broke (one in five does), or I couldn't get to it: ${left} left`)
   return sighting
+}
+
+/** Pick up the eye we threw, also if something came up before we got to it. */
+export async function fetchEye (bot, { signal, settle = 0 } = {}) {
+  const { landed } = endState()
+  if (!landed) return
+  if (Date.now() - landed.at < EYE_LIES_MS && bot.game.dimension === 'overworld' && across(bot.entity.position, landed) < EYE_WITHIN) {
+    await pickUpDrops(bot, v(landed), { signal, radius: EYE_LANDS, names: [EYE], settle })
+  }
+  noteEnd({ landed: null })
 }
 
 /** Where two sightings cross, or null if they (nearly) don't, or behind us. */
@@ -94,17 +119,17 @@ const offLine = (s, p) => Math.abs((p.x - s.x) * s.dz - (p.z - s.z) * s.dx)
 export async function locateStronghold (bot, { signal, log = () => {}, say = log } = {}) {
   const known = endState().stronghold
   if (known) return new Vec3(known.x, bot.entity.position.y, known.z)
+  const note = (p) => { if (p) noteEnd({ stronghold: { x: Math.round(p.x), z: Math.round(p.z) } }) }
   const found = (p) => {
-    noteEnd({ stronghold: { x: Math.round(p.x), z: Math.round(p.z) } })
+    note(p)
     const spot = new Vec3(Math.round(p.x), Math.round(bot.entity.position.y), Math.round(p.z))
     say(`The stronghold is at about (${spot.x}, ${spot.z}), ${whereTo(bot.entity.position, spot)}`)
     return spot
   }
   let first = endState().sighting
   if (!first) {
-    first = await throwEye(bot, { signal, log })
+    first = await throwEye(bot, { signal, log, seen: (s) => (s.here ? note(s) : noteEnd({ sighting: s })) })
     if (first.here) return found(first)
-    noteEnd({ sighting: first })
   }
   // Off to one side for the second throw, or if that's no good, the other.
   for (const side of [1, -1]) {
@@ -118,7 +143,7 @@ export async function locateStronghold (bot, { signal, log = () => {}, say = log
     if (offLine(first, bot.entity.position) >= LEAST_SIDESTEP) break
   }
   if (offLine(first, bot.entity.position) < LEAST_SIDESTEP) throw new Error("I couldn't get far enough to the side to tell where the stronghold is")
-  const second = await throwEye(bot, { signal, log })
+  const second = await throwEye(bot, { signal, log, seen: (s) => note(s.here ? s : crossing(first, s)) })
   if (second.here) return found(second)
   const spot = crossing(first, second)
   if (!spot) {
@@ -142,6 +167,7 @@ export function portalMiddle (positions) {
 /** Find the stronghold and its portal room, and go there. Remembers where the portal is. */
 export async function goToPortalRoom (bot, { signal, log = () => {}, say = log } = {}) {
   let middle = v(endState().portal)
+  await fetchEye(bot, { signal })
   if (!middle) {
     let seen = frames(bot) // (no need to throw any eyes with it in sight)
     if (seen.length < FRAMES) {

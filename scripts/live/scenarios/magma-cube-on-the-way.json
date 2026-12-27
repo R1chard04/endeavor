@@ -1,0 +1,74 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "state": {
+    "portals": {
+      "the_nether": {
+        "x": 20,
+        "y": 100,
+        "z": 0
+      }
+    }
+  },
+  "about": "Home along a ledge high over the lava, past two magma cubes: Endeavor walks on and leaves them be",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -2 24 98 2 minecraft:netherrack"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -8 98 3 -2 98 9 minecraft:netherrack"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 20 99 -1 20 103 2 minecraft:obsidian"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 20 100 0 20 102 1 minecraft:nether_portal[axis=z]"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor -21.5 99 0.5"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:magma_cube -5 99 6 {Size:1}"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:magma_cube -4 99 5 {Size:1}"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!home"
+    },
+    {
+      "trace": 60,
+      "every": 3,
+      "untilLog": "Done: go home|couldn't finish|I died"
+    },
+    {
+      "check": "never turned off to fight one",
+      "notInLog": "fight magma_cube"
+    },
+    {
+      "check": "never ran from one",
+      "notInLog": "(run|get away) from magma_cube"
+    },
+    {
+      "check": "got home",
+      "inLog": "Done: go home"
+    },
+    {
+      "check": "no fall",
+      "notInLog": "accident: fell"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    }
+  ]
+}

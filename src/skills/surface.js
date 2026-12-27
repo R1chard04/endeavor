@@ -59,8 +59,8 @@ export function underground (bot) {
   return depth > VERY_DEEP || (depth > DEEP && here.y > feet.y + 2)
 }
 
-// Right out in the open: on the ground, with nothing over us.
-function outside (bot) {
+/** Right out in the open: on the ground, with nothing over us (but leaves). */
+export function outside (bot) {
   const feet = bot.entity.position.floored()
   return (groundAt(bot, feet.x, feet.z)?.y ?? Infinity) <= feet.y + 1 && !underground(bot)
 }
@@ -94,15 +94,17 @@ export function wayUp (bot, skip = new Set()) {
  * Underground? Then up to the surface, through caves or digging, whichever is
  * quickest. Resolves to true if that got us somewhere new to look around, and
  * to false if we're outside already (or there's no way up).
+ * @param opts.why - what for, for the log
+ * @param opts.open - out from under any roof too, not just from deep down
  */
-export async function goUp (bot, { signal, log = () => {}, what = 'any of that' } = {}) {
-  if (!underground(bot)) return false
+export async function goUp (bot, { signal, log = () => {}, what = 'any of that', why = `No ${what} down here`, open = false } = {}) {
+  if (open ? bot.game?.dimension !== 'overworld' || outside(bot) : !underground(bot)) return false
   const until = Date.now() + TIME_LIMIT_MS
   const skip = new Set()
   for (let i = 0; i < TRIES && Date.now() < until; i++) {
     const top = wayUp(bot, skip)
     if (!top) break
-    log(`No ${what} down here at ${at(bot.entity.position)}: up to the surface at ${at(top)}, ${whereTo(bot.entity.position, top)}`)
+    log(`${why} at ${at(bot.entity.position)}: up to the surface at ${at(top)}, ${whereTo(bot.entity.position, top)}`)
     if (await climb(bot, top, until, signal, log)) {
       log(`Up at the surface, at ${at(bot.entity.position)}`)
       return true
@@ -134,7 +136,7 @@ async function climbUp (bot, top, until, signal, log) {
     await walk(bot, goal(), THINK_MS, signal)
     if (stuck() && await digOut(bot, { signal, log })) await walk(bot, goal(), THINK_MS, signal)
     if (stuck()) await walk(bot, goal(), THINK_HARDER_MS, signal)
-    if (stuck()) return !underground(bot)
+    if (stuck()) return outside(bot)
     await tidyUp(bot, log) // (a stretch of tunnel's worth of stone)
   }
   return true

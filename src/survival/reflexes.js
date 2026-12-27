@@ -25,7 +25,9 @@ import {
 } from '../skills/combat.js'
 import { bestWeapon, equipWeapon, hasWeapon } from '../skills/weapons.js'
 import { hideFrom, inSightOf } from '../skills/hide.js'
-import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled, isLeftAlone } from '../skills/mobs.js'
+import { isThreat, hurtBy, chargingGhast, incomingFireball, isHandled, isLeftAlone, LET_BE } from '../skills/mobs.js'
+import { nearDrop } from '../skills/footing.js'
+import { onTheWayTo } from '../skills/journey.js'
 import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { douse, hasWaterBucket, waterWorks } from '../skills/buckets.js'
@@ -59,6 +61,7 @@ const HUNGRY = 14 // eat below this...
 const TOPPED_UP = 18 // ...or below this while hurt, since health only regenerates at 18+
 const LOG_HURT_BELOW = 12
 const FLIER_QUIET_MS = 5000
+const HIT_BACK_MS = 3000
 const GHAST_RANGE = 64
 const HIDE_FROM = new Set([...FLIERS, 'enderman']) // badly hurt, take cover from these rather than run
 const RIGHT_AT_US = 4 // blocks
@@ -235,8 +238,10 @@ export class Reflexes {
     }
     // Being hurt by something we can't get at (a drowned throwing tridents
     // from the deep, a skeleton across a river): don't stand there, leave.
+    // (A magma cube on the way somewhere: walking on does that already.)
     const attacker = this.lastAttacker
-    if (recentlyHurt && attacker?.isValid && isThreat(bot, attacker) && this.outOfReach(attacker) && !isHandled(bot, attacker)) {
+    const walkOn = LET_BE.has(attacker?.name) && onTheWayTo(bot)
+    if (recentlyHurt && !walkOn && attacker?.isValid && isThreat(bot, attacker) && this.outOfReach(attacker) && !isHandled(bot, attacker)) {
       return { name: `get away from ${attacker.name}`, priority: 85, run: (s) => this.flee(attacker, s) }
     }
 
@@ -288,7 +293,7 @@ export class Reflexes {
       // And with a crowd of them (a fortress's spawners keep making more),
       // leave them all be for a while, or the job never gets a look in.
       if (stalemate && !gone) this.fliersQuietUntil = Date.now() + IGNORE_UNREACHABLE_MS
-      if (!gone && mob.isValid && (!FLIERS.has(mob.name) || stalemate)) {
+      if (!gone && mob.isValid && !LET_BE.has(mob.name) && (!FLIERS.has(mob.name) || stalemate)) {
         // Can't get at it (deep under water, across a gap). Chasing it again
         // half a second later would loop forever, so leave it be for a while.
         this.unreachable.set(mob.id, Date.now() + IGNORE_UNREACHABLE_MS)
@@ -306,6 +311,7 @@ export class Reflexes {
   // A mob we recently failed to reach, unless it has come close enough to hit.
   // (Fliers, after a standoff: any that isn't shooting at us.)
   outOfReach (mob) {
+    if (LET_BE.has(mob.name) && !this.onTopOfUs(mob)) return true
     // (Only ones well above us: those level with us we can go up to. Ignoring
     // all of them in an open arena, a dozen piled up and then all fired.)
     if (FLIERS.has(mob.name) && Date.now() < (this.fliersQuietUntil ?? 0) && Date.now() - this.lastHurtAt > FLIER_QUIET_MS &&
@@ -321,6 +327,13 @@ export class Reflexes {
     // (In reach for real: a spider up on the wall over it, it went back to every time.)
     const close = reachTo(this.bot, mob) <= REACH
     return !(close && !isSubmerged(this.bot, mob))
+  }
+
+  // A magma cube (or slime) that's hitting us, somewhere we can hit back
+  // without being knocked off. Else we just walk on: they're slow.
+  onTopOfUs (mob) {
+    return LET_BE.has(this.lastAttacker?.name) && Date.now() - this.lastHurtAt < HIT_BACK_MS &&
+      reachTo(this.bot, mob) <= REACH && !nearDrop(this.bot, this.bot.entity.position)
   }
 
   async flee (mob, signal) {

@@ -15,6 +15,10 @@ const NEUTRAL = new Set(['enderman', 'zombified_piglin', 'piglin'])
 const ALSO_HOSTILE = new Set(['slime', 'magma_cube', 'phantom', 'shulker', 'ghast', 'hoglin', 'zoglin', 'piglin_brute'])
 // Hostile, but up in the air far off: there's no catching them. Dealt with by the ghast reflex.
 const NOT_WORTH_CHASING = new Set(['ghast'])
+// Slow, and nothing we want: walk on, and only hit back at one that's on top of
+// us. (On its way to the warped forest it turned off to fight a magma cube 8
+// blocks to the side, and was knocked off into the lava sea.)
+export const LET_BE = new Set(['magma_cube', 'slime'])
 const ANGRY_FOR_MS = 30_000 // a provoked neutral mob stays angry about this long
 const GROUP_RANGE = 16 // zombified piglins this close to one we angered join in
 
@@ -110,6 +114,24 @@ export function leaveAlone (bot, name, forMs) {
 }
 export function isLeftAlone (bot, entity) {
   return (leftAlone.get(bot)?.get(entity.name) ?? 0) > Date.now()
+}
+
+/**
+ * What a job is after from the mobs we're fighting (blaze rods), so that the
+ * fight ends once we have it. By a spawner there's always another blaze: the
+ * bot had its rods, and fought on, and the job never got to look.
+ */
+const wanted = new WeakMap() // bot -> { item, total, until }
+const WANTED_FOR_MS = 2 * 60_000 // (a job that was stopped for good)
+export function fightFor (bot, item, total) {
+  if (item) wanted.set(bot, { item, total, until: Date.now() + WANTED_FOR_MS })
+  else wanted.delete(bot)
+}
+export function gotWhatWeWanted (bot) {
+  const want = wanted.get(bot)
+  if (!want || want.until < Date.now()) return false
+  const have = bot.inventory.items().filter((i) => i.name === want.item).reduce((n, i) => n + i.count, 0)
+  return have >= want.total
 }
 
 /** Wearing at least one piece of gold armor (piglins leave you alone then). */

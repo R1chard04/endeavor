@@ -60,13 +60,15 @@ export function inSightOf (bot, mob, opaque = viewBlocker(bot)) {
  * The nearest place (to walk to, or dig into) that none of these mobs can see.
  */
 export class GoalOutOfSight extends goals.Goal {
-  constructor (bot, mobs) {
+  constructor (bot, mobs, near = null) {
     super()
+    this.near = near
     this.opaque = viewBlocker(bot)
     this.eyes = mobs.map(mobEyes)
   }
 
   isEnd (node) {
+    if (this.near && this.near.spot.distanceTo(node) > this.near.radius) return false
     const us = { x: node.x + 0.5, y: node.y + EYES, z: node.z + 0.5 }
     return this.eyes.every((eyes) => blocked(this.opaque, eyes, us))
   }
@@ -75,8 +77,9 @@ export class GoalOutOfSight extends goals.Goal {
 /**
  * Get out of sight of `mobs`. Resolves to true once none of them can see us
  * (false: nowhere near enough to hide).
+ * @param opts.near - { spot, radius }: only hide this close to there
  */
-export async function hideFrom (bot, mobs, { signal } = {}) {
+export async function hideFrom (bot, mobs, { signal, near: within = null } = {}) {
   const here = bot.entity.position
   const near = [...mobs].sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here)).slice(0, WATCH_OUT_FOR)
   const hidden = () => !near.some((mob) => mob.isValid !== false && inSightOf(bot, mob))
@@ -85,7 +88,7 @@ export async function hideFrom (bot, mobs, { signal } = {}) {
   for (let tries = 0; tries < 2; tries++) {
     const timer = setTimeout(() => bot.pathfinder.setGoal(null), GO_LIMIT_MS)
     try {
-      await bot.pathfinder.goto(new GoalOutOfSight(bot, near), { think: THINK_MS })
+      await bot.pathfinder.goto(new GoalOutOfSight(bot, near, within), { think: THINK_MS })
     } catch {
       signal?.throwIfAborted()
     } finally {

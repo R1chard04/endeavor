@@ -345,3 +345,16 @@ test('digging up from deep down: not into an underground lake if there is a way 
   movements.keepDry = true
   assert.ok(costUp(-1) - costUp(1) > 50)
 })
+
+test('stuck on the same step twice, planned from somewhere else: not going there at all for a while', () => {
+  const bot = Object.assign(new EventEmitter(), fakeBot((p) => (p.y < 64 ? 'stone' : 'air')))
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  bot.pathfinder.movements = createMovements(bot)
+  learnStuckSteps(bot)
+  const stuck = () => { bot.emit('path_update', { path: [{ x: 2.5, y: 64, z: 1.5 }] }); bot.emit('path_reset', 'stuck') }
+  const step = () => movesTo(bot.pathfinder.movements.getNeighbors(at(1, 64, 1)), 2, 64, 1).length
+  stuck()
+  assert.equal(step(), 1)
+  stuck()
+  assert.equal(step(), 0)
+})

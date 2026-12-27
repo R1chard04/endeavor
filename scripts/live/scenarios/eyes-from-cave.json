@@ -1,0 +1,106 @@
+{
+  "world": "normal",
+  "datapack": true,
+  "about": "Exactly 12 eyes of ender, in a cave: goes up to throw one, picks it up again, and finds the stronghold (with one in the air it had 11, and went back to the Nether for another)",
+  "steps": [
+    {
+      "console": "difficulty easy"
+    },
+    {
+      "console": "gamerule keep_inventory true"
+    },
+    {
+      "console": "time set 1000"
+    },
+    {
+      "console": "weather clear"
+    },
+    {
+      "console": "gamemode spectator Tester"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Tester 60 100 2100"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "console": "execute in minecraft:overworld run spreadplayers 60 2100 0 8 false Endeavor"
+    },
+    {
+      "console": "reload"
+    },
+    {
+      "wait": 5
+    },
+    {
+      "console": "function endeavor:end_kit"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "console": "clear Endeavor minecraft:ender_pearl"
+    },
+    {
+      "console": "clear Endeavor minecraft:blaze_rod"
+    },
+    {
+      "console": "clear Endeavor minecraft:blaze_powder"
+    },
+    {
+      "console": "give Endeavor minecraft:ender_eye 12"
+    },
+    {
+      "console": "execute at Endeavor run fill ~-1 20 ~-1 ~1 22 ~1 minecraft:cave_air"
+    },
+    {
+      "console": "execute as Endeavor at @s run tp @s ~ 20 ~"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!auto"
+    },
+    {
+      "trace": 300,
+      "every": 10,
+      "follow": true,
+      "untilLog": "The stronghold is at about|Next: go to the Nether"
+    },
+    {
+      "check": "didn't throw one in the cave",
+      "inLog": "No throwing eyes of ender in here"
+    },
+    {
+      "check": "up to the surface for it",
+      "inLog": "Up at the surface"
+    },
+    {
+      "check": "found the stronghold",
+      "inLog": "The stronghold is at about"
+    },
+    {
+      "check": "went and picked its eyes up, or saw them break",
+      "inLog": "Got the eye of ender back|The eye of ender broke"
+    },
+    {
+      "check": "no trip to the Nether for the one in the air",
+      "notInLog": "Next: (go to the Nether|make .* for the Nether)"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!auto off"
+    }
+  ]
+}

@@ -11,8 +11,9 @@ import minecraftData from 'minecraft-data'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
-const { dryWayDown, bedSpot, crossing, throwEye, locateStronghold, portalMiddle, fillPortal, breakSpawner } = await import('../src/end/stronghold.js')
+const { dryWayDown, bedSpot, crossing, throwEye, fetchEye, locateStronghold, portalMiddle, fillPortal, breakSpawner } = await import('../src/end/stronghold.js')
 const { endState, noteEnd } = await import('../src/nether/travel.js')
+const { GoalUpTo } = await import('../src/skills/surface.js')
 const registry = minecraftData(MC_VERSION)
 
 test('two sightings cross at the stronghold', () => {
@@ -24,14 +25,16 @@ test('two sightings cross at the stronghold', () => {
 })
 
 /** A bot whose eyes of ender fly 12 blocks toward `stronghold` (or right to it), and drop. */
-function eyeBot (stronghold, { eyes = 12 } = {}) {
+function eyeBot (stronghold, { eyes = 12, breaks = false, y = 64 } = {}) {
   const bot = new EventEmitter()
   bot.setMaxListeners(50)
   let nextId = 100
   Object.assign(bot, {
     registry,
-    game: { dimension: 'overworld' },
-    entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0 },
+    game: { dimension: 'overworld', minY: -64, height: 384 },
+    blockAt: (p) => (p.y < 64 && !(y < 64 && p.y >= y && p.y < y + 2) ? { name: 'stone', position: p, boundingBox: 'block' } : { name: 'air', position: p, boundingBox: 'empty' }),
+    thrownFrom: [],
+    entity: { position: new Vec3(0.5, y, 0.5), yaw: 0 },
     entities: {},
     eyes,
     thrown: 0,
@@ -41,6 +44,7 @@ function eyeBot (stronghold, { eyes = 12 } = {}) {
     pathfinder: {
       setGoal () {},
       goto: async (goal) => {
+        if (goal instanceof GoalUpTo) { bot.entity.position = goal.to.clone(); return }
         if (goal.entity) { delete bot.entities[goal.entity.id]; bot.eyes++; return }
         // GoalCloser: a stretch toward where it's going.
         const to = new Vec3(goal.x, 64, goal.z)
@@ -53,6 +57,7 @@ function eyeBot (stronghold, { eyes = 12 } = {}) {
     },
     activateItem () {
       bot.thrown++
+      bot.thrownFrom.push(bot.entity.position.y)
       bot.eyes--
       const from = bot.entity.position.offset(0, 1, 0)
       const way = new Vec3(stronghold.x - from.x, 0, stronghold.z - from.z)
@@ -63,6 +68,7 @@ function eyeBot (stronghold, { eyes = 12 } = {}) {
       setTimeout(() => { eye.position = to }, 20)
       setTimeout(() => {
         eye.isValid = false
+        if (breaks) return
         const id = nextId++
         bot.entities[id] = { id, name: 'item', isValid: true, position: to.offset(0, -8, 0), getDroppedItem: () => ({ name: 'ender_eye' }) }
       }, 60)
@@ -108,6 +114,57 @@ test('right by it already: one throw does', async () => {
   } finally {
     bot.stop()
     noteEnd({ stronghold: null, sighting: null })
+  }
+})
+
+test('throws only from out in the open: up out of the cave first (it flies through the rock, and drops where we cannot get it)', async () => {
+  const bot = eyeBot(new Vec3(-80, 0, 2240), { y: 20 })
+  try {
+    await throwEye(bot)
+    assert.deepEqual(bot.thrownFrom, [64])
+    assert.equal(bot.eyes, 12)
+  } finally {
+    bot.stop()
+    noteEnd({ stronghold: null, sighting: null, thrown: null })
+  }
+})
+
+test('no way out into the open: keeps its eyes', async () => {
+  const bot = eyeBot(new Vec3(-80, 0, 2240), { y: 20 })
+  bot.pathfinder.goto = async () => { throw Object.assign(new Error('No path to the goal!'), { name: 'NoPath' }) }
+  await assert.rejects(throwEye(bot), /couldn't get out into the open/)
+  assert.equal(bot.thrown, 0)
+  bot.stop()
+})
+
+test('one that breaks is gone, and it says so', async () => {
+  const bot = eyeBot(new Vec3(-80, 0, 2240), { breaks: true })
+  const lines = []
+  try {
+    await throwEye(bot, { log: (l) => lines.push(l) })
+    assert.match(lines.at(-1), /broke .* 11 left/)
+  } finally {
+    bot.stop()
+    noteEnd({ stronghold: null, sighting: null, thrown: null })
+  }
+})
+
+test('interrupted before it got the eye back: remembers which way it flew, and goes back for the eye', async () => {
+  const bot = eyeBot(new Vec3(-80, 0, 2240))
+  const zombie = new AbortController()
+  try {
+    await assert.rejects(locateStronghold(bot, { signal: zombie.signal, log: (l) => { if (/flew/.test(l)) zombie.abort(new Error('fight zombie')) } }), /fight zombie/)
+    assert.equal(bot.eyes, 11)
+    assert.ok(endState().sighting, 'which way it flew')
+    assert.ok(endState().landed, 'and where the eye is')
+    await fetchEye(bot, { settle: 80 })
+    assert.equal(bot.eyes, 12)
+    assert.equal(endState().landed, null)
+    await locateStronghold(bot)
+    assert.equal(bot.thrown, 2, 'the first throw still counts')
+  } finally {
+    bot.stop()
+    noteEnd({ stronghold: null, sighting: null, thrown: null })
   }
 })
 

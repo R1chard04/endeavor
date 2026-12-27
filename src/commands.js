@@ -70,7 +70,8 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
       const air = bot.oxygenLevel < 20 ? `, air ${bot.oxygenLevel}/20` : ''
       const trip = onTheWayTo(bot)
       const going = trip ? ` On my way to ${trip.what} at ${at(trip.to)}, ${trip.left} blocks to go.` : ''
-      say(`${brain.status()}${going} Health ${Math.round(bot.health)}/20, food ${bot.food}/20${air}, at ${x} ${y} ${z}.`)
+      const doing = tasks.busy ? brain.status() : "I'm waiting for commands (!auto: I'll play on my own)."
+      say(`${doing}${going} Health ${Math.round(bot.health)}/20, food ${bot.food}/20${air}, at ${x} ${y} ${z}.`)
     },
 
     wood (args) {

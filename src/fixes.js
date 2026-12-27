@@ -113,6 +113,48 @@ export function fixPathStartInAir (bot) {
   }
 }
 
+/**
+ * While it's still working out a route, the pathfinder leaves out the first
+ * steps of what it has so far, up to whichever is nearest to us as the crow
+ * flies (we may have walked those already). Beside a drop that can be the
+ * step after the drop: two blocks off, through the rock. It can't walk there,
+ * so it stood still, planned again, and left out the same step, for ever
+ * (seen live, in the shaft it was digging down to its portal). Put the steps
+ * back that lead to it from where we are.
+ */
+export function fixSkippedSteps (bot) {
+  const getPathFromTo = bot.pathfinder.getPathFromTo
+  let whole = null // the latest route: { path (the pathfinder's own list), steps (all of them) }
+  const watched = new WeakSet()
+  bot.pathfinder.getPathFromTo = function * (...args) {
+    for (const found of getPathFromTo.apply(this, args)) {
+      const search = found.astarContext
+      if (search && !watched.has(search)) {
+        watched.add(search)
+        const compute = search.compute.bind(search)
+        search.compute = () => {
+          const result = compute()
+          whole = { path: result.path, steps: [...result.path] }
+          return result
+        }
+      }
+      yield found
+    }
+  }
+  bot.prependListener('path_update', ({ path }) => {
+    if (path && whole?.path === path) path.unshift(...skippedSteps(bot.entity.position, whole.steps, path[0]))
+  })
+}
+
+/** The steps left out before `first` that we do need, to get to it from `from`: none if it's right beside us. */
+export function skippedSteps (from, steps, first) {
+  const beside = (step) => Math.abs(Math.floor(step.x) - Math.floor(from.x)) <= 1 && Math.abs(Math.floor(step.z) - Math.floor(from.z)) <= 1
+  const at = steps.indexOf(first)
+  if (at <= 0 || beside(first)) return []
+  const start = steps.slice(0, at).findLastIndex(beside)
+  return start < 0 ? [] : steps.slice(start, at)
+}
+
 /** Where we'll come down: the open spot above the first solid block under us (within 4), or null. */
 export function landingSpot (bot) {
   const feet = bot.entity.position.floored()

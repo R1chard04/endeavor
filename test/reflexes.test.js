@@ -8,6 +8,7 @@ import minecraftData from 'minecraft-data'
 import { Reflexes, retreatAt } from '../src/survival/reflexes.js'
 import { isHissing, shieldFrom } from '../src/skills/combat.js'
 import { leaveAlone } from '../src/skills/mobs.js'
+import { journeyTo } from '../src/skills/journey.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -319,4 +320,45 @@ test('badly hurt with more than one angry enderman about: walls itself in while 
   // By the middle of the island, the dragon's head comes through the walls.
   bot.entity.position = new Vec3(2.5, 64, 7.5)
   assert.equal(retreatAt(bot, far), 0)
+})
+
+// Magma cubes: slow, and nothing we want. (It turned off to fight one 8 blocks
+// to the side on its way to the warped forest, and was knocked into the lava sea.)
+const cubeAt = (x) => ({ id: 7, name: 'magma_cube', type: 'mob', position: new Vec3(x, 64, 0.5), width: 1, height: 1, isValid: true, metadata: [] })
+const hitBy = (r, mob) => { r.lastAttacker = mob; r.lastHurtAt = Date.now() }
+const CLIFF = (p) => (p.y < 64 && p.x < 1 ? { name: 'netherrack', boundingBox: 'block', position: p } : { name: 'air', boundingBox: 'empty', position: p })
+
+test('a magma cube near by is no reason to stop; one hitting it, it hits back', () => {
+  const cube = cubeAt(5)
+  const r = reflexes(fakeBot({ mobs: [cube], items: ['iron_sword'] }))
+  assert.equal(r.mostUrgent(), null, 'not even one close by')
+  cube.position = new Vec3(1.8, 64, 0.5)
+  assert.equal(r.mostUrgent(), null, 'nor one right here that has not touched us')
+  hitBy(r, cube)
+  assert.equal(r.mostUrgent()?.name, 'fight magma_cube')
+})
+
+test('with a drop right beside it, it does not stand and fight a magma cube', () => {
+  const cube = cubeAt(-0.8)
+  const bot = fakeBot({ mobs: [cube], items: ['iron_sword'] })
+  bot.blockAt = CLIFF
+  const r = reflexes(bot)
+  hitBy(r, cube)
+  assert.equal(r.mostUrgent()?.name, 'get away from magma_cube')
+})
+
+test('hit by a magma cube on its way somewhere, it walks on (running from it could be over the edge)', async () => {
+  const cube = cubeAt(-0.8)
+  const bot = fakeBot({ mobs: [cube], items: ['iron_sword'] })
+  bot.blockAt = CLIFF
+  bot.game = { dimension: 'overworld' }
+  const stop = new AbortController()
+  bot.pathfinder = { setGoal: () => {}, goto: () => new Promise((resolve, reject) => stop.signal.addEventListener('abort', () => reject(stop.signal.reason))), stop: () => {} }
+  const r = reflexes(bot)
+  const trip = journeyTo(bot, new Vec3(200, 64, 0), { signal: stop.signal }).catch(() => {})
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  hitBy(r, cube)
+  assert.equal(r.mostUrgent(), null)
+  stop.abort()
+  await trip
 })

@@ -51,7 +51,7 @@ const NETHER_FOOD = 64 // hunger points, about 8 steaks
 const NETHER_SWORD_USES = 300
 const NETHER_SHIELD_USES = 400
 const CRAFTING_MS = 5000
-const SPARE_PEARLS = 2 // while we're there anyway: one eye of ender in five breaks when thrown
+const SPARE_PEARLS = 2 // one for each throw it takes to find the stronghold: one eye of ender in five breaks (7 rods make 14 too)
 // Stage 7: the End.
 const EYES = 12
 const END_FOOD = 64 // the stronghold's a long walk, and there's nothing to eat in the End
@@ -98,7 +98,7 @@ export function likeliestBoat (bot) {
 }
 
 /**
- * @returns {{ name: string, isDone: () => boolean, run: (signal) => Promise,
+ * @returns {{ name: string, title?: () => string, isDone: () => boolean, run: (signal) => Promise,
  *   retryAfterMs?: number, timeLimitMs?: number, milestone?: boolean, label?: string }[]}
  */
 export function buildGoals (bot, { gather, log, say }) {
@@ -138,26 +138,54 @@ export function buildGoals (bot, { gather, log, say }) {
   // we make do with what's left (it may be enough: some of the portal's frame
   // comes filled), until we've seen how many the portal takes.
   const eyesNeeded = () => {
-    const { open, slain, empty, sighting, stronghold } = endState()
+    const { open, slain, empty, thrown, sighting, stronghold } = endState()
     if (open || slain || inEnd()) return 0
     if (empty > 0) return empty
-    return sighting || stronghold ? 1 : ENDER_PEARLS
+    // (From the moment it's thrown: with 12 exactly, it had 11 while the first
+    // was in the air, and went back to the Nether for another.)
+    return thrown || sighting || stronghold ? 1 : ENDER_PEARLS
   }
   const rodsNeeded = () => (eyesNeeded() === ENDER_PEARLS ? BLAZE_RODS : Math.ceil(eyesNeeded() / 2))
   const enoughRods = () => countItem(bot, 'ender_eye') >= eyesNeeded() || blazeRodsWorth(bot) >= rodsNeeded()
   // (Making eyes of ender, the pearls are on the crafting grid at every other
   // look: having had them all a moment ago will do.)
+  // (A spare rod is for while we're there: having lost one, it went all the way
+  // back for it, with enough for the twelve eyes.)
   let hadAllAt = -Infinity
   const netherDone = () => {
-    if (enoughRods() && pearlsWorth(bot) >= eyesNeeded()) hadAllAt = Date.now()
+    if (2 * blazeRodsWorth(bot) >= eyesNeeded() && pearlsWorth(bot) >= eyesNeeded()) hadAllAt = Date.now()
     return Date.now() - hadAllAt < CRAFTING_MS
   }
+  // How many eyes to make: all we can, with two to spare, before the search;
+  // once it's on, only what's still needed. (It threw one, had 13, and turned
+  // back from the search to make the 14th; then again for the next.)
+  const searching = () => { const { thrown, sighting, stronghold } = endState(); return Boolean(thrown || sighting || stronghold) }
+  const eyesWanted = () => (searching() ? eyesNeeded() : EYES + SPARE_PEARLS)
+  const eyesToMake = () => Math.min(eyesWanted() - countItem(bot, 'ender_eye'), countItem(bot, 'ender_pearl'), countItem(bot, 'blaze_powder') + 2 * countItem(bot, 'blaze_rod'))
   const pearlsWanted = () => eyesNeeded() + SPARE_PEARLS
+  const pearlsMissing = () => Math.max(pearlsWanted() - pearlsWorth(bot), 0)
+  const rodsMissing = () => Math.max(Math.ceil(rodsNeeded() - blazeRodsWorth(bot)), 0)
+  const getMore = (n, what) => `get ${n} more ${what}${n === 1 ? '' : 's'}`
   // By the portal, underground, with our bed put down there: night or day, on with it.
   const atStronghold = () => {
     const { portal } = endState()
     return Boolean(portal) && bot.game.dimension === 'overworld' && Math.hypot(bot.entity.position.x - portal.x, bot.entity.position.z - portal.z) < 48 && bot.entity.position.y < portal.y + 24
   }
+  // Stocked up on something: setting off, it uses some of it, and that's what
+  // it's for. More only once half is gone. (Two cobblestone built into its way
+  // out of a cave, and it dropped the stronghold to go and get two more.)
+  const stocked = (count, want) => {
+    let had = false
+    return () => {
+      const n = count()
+      had = n >= want || (had && n >= want / 2)
+      return had
+    }
+  }
+  const blocksForNether = stocked(() => coverBlocks(bot), NETHER_BLOCKS)
+  const foodForNether = stocked(() => foodSupply(bot), NETHER_FOOD)
+  const blocksForEnd = stocked(() => coverBlocks(bot), END_BLOCKS)
+  const foodForEnd = stocked(() => foodSupply(bot), END_FOOD)
   const wantsBow = () => !hasBow(bot) && !endState().slain
   // Blazes take a weapon and a shield; endermen a shield, or a boat to trap them in.
   const geared = () => (enoughRods() ? hasShield(bot) || hasBoat(bot) : hasShield(bot) && hasWeapon(bot))
@@ -261,10 +289,10 @@ export function buildGoals (bot, { gather, log, say }) {
     }),
     overworld({
       name: 'gather blocks for the Nether',
-      isDone: () => coverBlocks(bot) >= NETHER_BLOCKS || netherDone(),
+      isDone: () => blocksForNether() || netherDone(),
       run: get('cobblestone', NETHER_BLOCKS)
     }),
-    overworld({ name: 'stock up on food for the Nether', isDone: () => foodSupply(bot) >= NETHER_FOOD || netherDone(), run: getFood }),
+    overworld({ name: 'stock up on food for the Nether', isDone: () => foodForNether() || netherDone(), run: getFood }),
     {
       name: 'go to the Nether',
       isDone: () => inNether() || inEnd() || netherDone(),
@@ -277,17 +305,24 @@ export function buildGoals (bot, { gather, log, say }) {
       }
     },
     // (These two are for the Nether: in the overworld they wait for the trip.)
-    milestone(`${BLAZE_RODS} blaze rods`, () => enoughRods() || !inNether(),
-      (signal) => getBlazeRods(bot, BLAZE_RODS, { ...opts(signal), total: countItem(bot, 'blaze_rod') + Math.ceil(rodsNeeded() - blazeRodsWorth(bot)) }), enoughRods),
-    milestone(`${ENDER_PEARLS} ender pearls`, () => pearlsWorth(bot) >= pearlsWanted() || !inNether(),
-      (signal) => getEnderPearls(bot, ENDER_PEARLS, { ...opts(signal), total: countItem(bot, 'ender_pearl') + pearlsWanted() - pearlsWorth(bot) }),
-      () => pearlsWorth(bot) >= eyesNeeded()),
+    // (Said with how many are still missing: with eleven eyes of ender made, "make 12 ender pearls" was to get three.)
+    {
+      ...milestone(`${BLAZE_RODS} blaze rods`, () => enoughRods() || !inNether(),
+        (signal) => getBlazeRods(bot, rodsMissing(), { ...opts(signal), total: countItem(bot, 'blaze_rod') + rodsMissing() }), enoughRods),
+      title: () => getMore(rodsMissing(), 'blaze rod')
+    },
+    {
+      ...milestone(`${ENDER_PEARLS} ender pearls`, () => pearlsWorth(bot) >= pearlsWanted() || !inNether(),
+        (signal) => getEnderPearls(bot, pearlsMissing(), { ...opts(signal), total: countItem(bot, 'ender_pearl') + pearlsMissing() }),
+        () => pearlsWorth(bot) >= eyesNeeded()),
+      title: () => getMore(pearlsMissing(), 'ender pearl')
+    },
     { name: 'come home from the Nether', isDone: () => !inNether(), run: leaveNether },
 
     // Stage 7: the End. Eyes of ender show the way to the stronghold, and
     // open the portal in it; then the crystals, and the dragon.
-    overworld(milestone(`${EYES} eyes of ender`, () => eyesNeeded() === 0 || countItem(bot, 'ender_pearl') === 0 || countItem(bot, 'ender_eye') >= EYES + SPARE_PEARLS,
-      (signal) => get('ender_eye', Math.min(EYES + SPARE_PEARLS, pearlsWorth(bot), Math.floor(2 * blazeRodsWorth(bot))))(signal),
+    overworld(milestone(`${EYES} eyes of ender`, () => eyesNeeded() === 0 || eyesToMake() <= 0,
+      (signal) => get('ender_eye', countItem(bot, 'ender_eye') + eyesToMake())(signal),
       () => eyesNeeded() === 0 || countItem(bot, 'ender_eye') >= eyesNeeded())),
     overworld({
       name: 'make a spare sword for the End',
@@ -308,19 +343,28 @@ export function buildGoals (bot, { gather, log, say }) {
     }),
     overworld({
       name: 'gather blocks for the End',
-      isDone: () => coverBlocks(bot) >= END_BLOCKS || Boolean(endState().portal ?? endState().slain), // (there's plenty of end stone in there)
+      isDone: () => blocksForEnd() || Boolean(endState().portal ?? endState().slain), // (there's plenty of end stone in there)
       run: get('cobblestone', END_BLOCKS)
     }),
     overworld({
       name: 'stock up on food for the End',
-      isDone: () => foodSupply(bot) >= END_FOOD || Boolean(endState().stronghold ?? endState().slain),
+      isDone: () => foodForEnd() || Boolean(endState().stronghold ?? endState().slain),
       run: getFood
     }),
-    overworld({ timeLimitMs: PORTAL_LIMIT_MS, ...milestone('an End portal', () => Boolean(endState().open || endState().slain) || !netherDone(), (signal) => openEndPortal(bot, opts(signal)),
-      () => Boolean(endState().open || endState().slain)) }),
+    // (There's no making an End portal: it's in a stronghold, to be found with the eyes and filled with them.)
+    overworld({
+      timeLimitMs: PORTAL_LIMIT_MS,
+      ...milestone('an open End portal', () => Boolean(endState().open || endState().slain) || !netherDone(), (signal) => openEndPortal(bot, opts(signal)),
+        () => Boolean(endState().open || endState().slain)),
+      name: 'open the End portal',
+      title: () => {
+        const { stronghold, portal } = endState()
+        return portal ? 'open the End portal with my eyes of ender' : stronghold ? 'find the End portal in the stronghold' : 'find the stronghold'
+      }
+    }),
     // (Dying in there brings us back to our bed beside the portal: in again.)
     { name: 'go to the End', timeLimitMs: PORTAL_LIMIT_MS, isDone: () => inEnd() || Boolean(endState().slain) || !endState().open, run: (signal) => goToEnd(bot, opts(signal)) },
-    { timeLimitMs: DRAGON_LIMIT_MS, ...milestone('a dead ender dragon', () => !inEnd() || Boolean(endState().slain), beatDragon, () => Boolean(endState().slain)) },
+    { timeLimitMs: DRAGON_LIMIT_MS, ...milestone('a dead ender dragon', () => !inEnd() || Boolean(endState().slain), beatDragon, () => Boolean(endState().slain)), name: 'slay the ender dragon' },
     { name: 'leave the End', isDone: () => !inEnd(), run: (signal) => leaveEnd(bot, opts(signal)) }
   ]
 }

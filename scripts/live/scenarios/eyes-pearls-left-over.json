@@ -1,0 +1,111 @@
+{
+  "world": "normal",
+  "datapack": true,
+  "about": "Pearls left over, and no powder to make eyes of them: goes to find the stronghold with the eyes it has (it threw one, turned back to make another, and froze for good)",
+  "steps": [
+    {
+      "console": "difficulty easy"
+    },
+    {
+      "console": "gamerule keep_inventory true"
+    },
+    {
+      "console": "time set 1000"
+    },
+    {
+      "console": "weather clear"
+    },
+    {
+      "console": "gamemode spectator Tester"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Tester 60 100 2100"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "console": "execute in minecraft:overworld run spreadplayers 60 2100 0 8 false Endeavor"
+    },
+    {
+      "console": "reload"
+    },
+    {
+      "wait": 5
+    },
+    {
+      "console": "function endeavor:end_kit"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "console": "clear Endeavor minecraft:ender_pearl"
+    },
+    {
+      "console": "clear Endeavor minecraft:blaze_rod"
+    },
+    {
+      "console": "clear Endeavor minecraft:blaze_powder"
+    },
+    {
+      "console": "give Endeavor minecraft:ender_eye 13"
+    },
+    {
+      "console": "give Endeavor minecraft:ender_pearl 11"
+    },
+    {
+      "console": "give Endeavor minecraft:blaze_powder 1"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!auto"
+    },
+    {
+      "trace": 240,
+      "every": 10,
+      "follow": true,
+      "untilLog": "The stronghold is at about|Next: go to the Nether|I died|Dropping"
+    },
+    {
+      "check": "made the one eye it could",
+      "inLog": "Craft 1 . Eye of Ender"
+    },
+    {
+      "check": "then off to find the stronghold",
+      "inLog": "Next: find the stronghold"
+    },
+    {
+      "check": "found it, without turning back to make more eyes",
+      "inLog": "The stronghold is at about"
+    },
+    {
+      "check": "never dropped the search",
+      "notInLog": "Dropping"
+    },
+    {
+      "check": "no trip to the Nether",
+      "notInLog": "Next: (go to the Nether|make .* for the Nether)"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "still answers",
+      "chat": "!status",
+      "expect": "Working on"
+    },
+    {
+      "chat": "!auto off"
+    }
+  ]
+}

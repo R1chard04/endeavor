@@ -1,0 +1,44 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "A wither skeleton comes along the edge of a drop into the lava sea: Endeavor steps back to firm ground, lets it come, and kills it there",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run fill 2 98 -24 24 98 24 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 0.5"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "markLog": true
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:wither_skeleton 0.5 99 9.5 {equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}}}"
+    },
+    {
+      "trace": 40,
+      "every": 3,
+      "untilLog": "Done: fight wither_skeleton|I died"
+    },
+    {
+      "check": "killed it",
+      "console": "execute in minecraft:the_nether if entity @e[type=wither_skeleton,x=0,y=100,z=0,distance=..32]",
+      "expect": "Test failed"
+    },
+    {
+      "check": "no fall",
+      "notInLog": "accident: fell"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "alive and well",
+      "health": 6
+    }
+  ]
+}

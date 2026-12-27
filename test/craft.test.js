@@ -12,14 +12,14 @@ import { MC_VERSION } from '../src/config.js'
 const registry = minecraftData(MC_VERSION)
 
 /** @param craftOnce - what happens on the server when the bot crafts (gets the inventory and the grid) */
-function fakeBot (items, craftOnce) {
+function fakeBot (items, craftOnce, { free = () => 30 } = {}) {
   const bot = new EventEmitter()
   const inv = new Map(Object.entries(items))
   const grid = new Map() // what the server has in the 2x2 grid
   Object.assign(bot, {
     registry,
     sent: [],
-    inventory: { id: 0, items: () => [...inv].filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id })) },
+    inventory: { id: 0, emptySlotCount: () => free(inv), items: () => [...inv].filter(([, n]) => n > 0).map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id })) },
     // Closing the inventory hands back what's in the grid, as the server does for a player.
     _client: {
       write (name) {
@@ -28,6 +28,9 @@ function fakeBot (items, craftOnce) {
       }
     },
     _syncWindow: async () => {},
+    entity: { yaw: 0 },
+    look: async () => {},
+    toss: async (id) => { inv.set(registry.items[id].name, 0) },
     recipesFor: () => [{ requiresTable: false, result: { count: 4 } }],
     craft: async () => craftOnce(inv, grid)
   })
@@ -64,4 +67,15 @@ test("ingredients that only seem to be gone: looks again before it goes for a cr
   bot.recipesFor = () => (behind ? [] : [{ requiresTable: false, result: { count: 1 } }])
   await craft(bot, 'ender_eye', 1)
   assert.equal(countItem(bot, 'ender_eye'), 1)
+})
+
+test('with every slot taken it throws some junk away first (the blaze powder it made vanished)', async () => {
+  const full = (inv) => ((inv.get('diorite') ?? 0) > 0 ? 0 : 1)
+  const bot = fakeBot({ blaze_rod: 1, diorite: 1 }, (inv) => {
+    inv.set('blaze_rod', 0)
+    if (full(inv) > 0) inv.set('blaze_powder', 4) // (else there's nowhere for it to go)
+  }, { free: full })
+  await craft(bot, 'blaze_powder', 1)
+  assert.equal(countItem(bot, 'blaze_powder'), 4)
+  assert.equal(countItem(bot, 'diorite'), 0)
 })

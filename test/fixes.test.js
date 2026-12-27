@@ -230,3 +230,13 @@ test('it leans out as far as it needs while it puts a block down, and is left al
   assert.equal(x(falling), -135.25)
   assert.equal(stepBack(bridgeEnd(-140)), null, 'nothing near to step back to')
 })
+
+test('puts back the steps the pathfinder left out: a drop right beside us, for the step after it (it stood there for ever)', async () => {
+  const { skippedSteps } = await import('../src/fixes.js')
+  const from = new Vec3(-779.7, 6, 193.5)
+  const [drop, up, on] = [new Vec3(-778.5, 3, 193.5), new Vec3(-777.5, 4, 192.5), new Vec3(-777.5, 4, 191.5)]
+  assert.deepEqual(skippedSteps(from, [drop, up, on], up), [drop])
+  assert.deepEqual(skippedSteps(from, [drop, up, on], drop), [], 'nothing left out')
+  assert.deepEqual(skippedSteps(new Vec3(-777.4, 4, 193.2), [drop, up, on], up), [], 'past it already')
+  assert.deepEqual(skippedSteps(new Vec3(-700, 6, 193.5), [drop, up, on], up), [], 'nowhere near the route: leave it be')
+})

@@ -1,0 +1,73 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "A blaze spawner, and three more blazes well off at the edges: Endeavor stays by the spawner, picks every rod up as soon as it drops, and lets the far ones come to it",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -8 98 -8 8 98 8 minecraft:nether_bricks"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:nether_bricks replace minecraft:netherrack"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -8 98 9 8 98 24 minecraft:nether_bricks"
+    },
+    {
+      "console": "give Endeavor minecraft:iron_pickaxe"
+    },
+    {
+      "console": "execute in minecraft:the_nether run setblock 0 99 3 minecraft:spawner{SpawnData:{entity:{id:\"minecraft:blaze\"}}}"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:blaze 18 99 -16 {PersistenceRequired:1b}"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:blaze -18 99 -16 {PersistenceRequired:1b}"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:blaze 19 99 18 {PersistenceRequired:1b}"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!rods 5"
+    },
+    {
+      "trace": 420,
+      "every": 10,
+      "untilLog": "Done: get 5 blaze rods|finish \"get 5 blaze rods\"|I died"
+    },
+    {
+      "check": "got 5 blaze rods",
+      "chat": "!inv",
+      "expect": "([5-9]|\\d\\d) Blaze Rod"
+    },
+    {
+      "check": "picked rods up in the middle of the fight",
+      "inLog": "Getting the blaze rod"
+    },
+    {
+      "check": "never went off after one far from the spawner",
+      "notInLog": "Going for the blaze at \\S+ \\S+ \\S+ (1[4-9]|2\\d|3\\d) blocks"
+    },
+    {
+      "check": "alive and well",
+      "health": 4
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "finished the job",
+      "inLog": "Done: get 5 blaze rods"
+    }
+  ]
+}

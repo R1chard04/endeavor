@@ -7,8 +7,11 @@ import { sleep, at, whereTo } from '../util.js'
 import { reachableInWater } from './swimming.js'
 import { hideFrom } from './hide.js'
 import { canTakeCover } from './blocks.js'
+import { dropsNear } from './drops.js'
+import { spawnerHere } from '../movement.js'
 import { WEAPONS, equipWeapon, swingWait } from './weapons.js'
-import { alwaysHostile, isThreat, isNeutral, isDying, isGone, worthChasing, bystandersNear, blazeCharging } from './mobs.js'
+import { alwaysHostile, isThreat, isNeutral, isDying, isGone, worthChasing, bystandersNear, blazeCharging, gotWhatWeWanted, leaveAlone, LET_BE } from './mobs.js'
+import { nearDrop, firmGround } from './footing.js'
 
 export { equipWeapon } from './weapons.js'
 
@@ -59,8 +62,26 @@ const STALEMATE_MS = 8000
 // Nothing we can get at (over a drop, too high up) for this long: hide from
 // them instead of standing there behind the shield...
 const STANDOFF_MS = 2000
+// At a spawner: more of them come right to us, so stay by it. (With the near
+// ones dead it set off after one 18 blocks away and 8 down, away from the
+// spawner and the rods it had just won, and got shot at from all sides.)
+const LEASH = 8 // blocks: one further from the spawner than this can come to us...
+const LEASH_LEVEL = 12 // ...or than this, if it's about level with it and easy to get to
+const LEVEL = 3
+const RIGHT_BY_US = 5 // ...unless it's this close to us
+const LEAVE_BE_MS = 5000
+const STRAYED = 5 // blocks from the spawner: back to it
+const OUT_OF_RANGE = 8 // that much past the spawner's range (16), we're not at it any more
+// What they drop we pick up at once, in the middle of the fight: by a
+// spawner there's always another one, and the rods lay there till they were gone.
+const LOOT = ['blaze_rod']
+const LOOT_WITHIN = 12
+const LOOT_MS = 3000 // to get to one, plus...
+const LOOT_MS_PER_BLOCK = 700
 const FACE_SHOOTER_WITHIN = 14 // blocks
 const LAND_MS = 1000 // a jump takes about half a second
+const LET_GO_MS = 500 // a magma cube that's hopped out of reach: walk on
+const HOLD_GROUND_MS = 8000 // by a drop, wait this long for a mob to come to us
 const MAX_HIDES = 2 // ...and after this many times, leave them be
 const TRY_AGAIN_MS = 6000 // it moves about: look for a way to one again after this
 const CHARGE_MS = 3000 // a blaze glows this long before it fires...
@@ -131,14 +152,30 @@ export async function attack (bot, entity, {
     else noRouteSince = null
   }
   bot.on('path_update', onPath)
-  bot.pathfinder.setGoal(new goals.GoalFollow(entity, 1.5), true) // keeps following as it moves
+  // Never after these: hit it for as long as it's in reach, and that's it.
+  const letBe = LET_BE.has(entity.name)
+  let gotAwaySince = null
+  // By a deep drop or lava, let the mob come to us, on firm ground: on the way
+  // to it, one hit could knock us in. (Archers and creepers won't come and be
+  // hit; endermen have their own way of being fought.)
+  const comesToUs = !letBe && !provoke && !ARCHERS.has(entity.name) && entity.name !== 'creeper' && entity.name !== 'enderman'
+  let holdingSince = null
+  let firm = null
+  const byDrop = () => comesToUs && (nearDrop(bot, bot.entity.position) || nearDrop(bot, entity.position))
+  const holdGround = () => {
+    holdingSince ??= Date.now()
+    firm ??= nearDrop(bot, bot.entity.position) ? firmGround(bot, 1)[0] ?? false : false
+    if (chasing !== 'hold') bot.pathfinder.setGoal(firm ? new goals.GoalBlock(firm.x, firm.y, firm.z) : null)
+    chasing = 'hold'
+  }
+  bot.pathfinder.setGoal(letBe || byDrop() ? null : new goals.GoalFollow(entity, 1.5), true) // keeps following as it moves
   // With a shield, keep it up facing the mob and lower it only to swing:
   // it stops arrows, blaze fireballs and melee hits from the front. Against
   // archers, walk in behind it too.
   const archer = ARCHERS.has(entity.name)
   const tick = Math.min(tickMs, swingEveryMs)
   let shieldUp = false
-  let chasing = true
+  let chasing = !letBe && !byDrop()
   const chase = (on) => {
     if (on === chasing) return
     chasing = on
@@ -178,7 +215,13 @@ export async function attack (bot, entity, {
       const wait = gently ? fullStrength * NO_SWEEP : fullStrength
       const useShield = holdingShield(bot) // (it may break, or a spare take its place)
       // In reach, stop digging or building to get closer: the weapon comes out.
-      if (!inReach) chase(true)
+      if (letBe) {
+        if (inReach) gotAwaySince = null
+        else if (Date.now() - (gotAwaySince ??= Date.now()) > LET_GO_MS) break
+      } else if (!inReach && byDrop()) {
+        if (Date.now() - (holdingSince ?? Date.now()) > HOLD_GROUND_MS) break // it isn't coming: let it be
+        holdGround()
+      } else if (!inReach) chase(true)
       else if (handsBusy(bot) || up > OVERHEAD) chase(false)
       if (distance <= DRAW_WITHIN && !handsBusy(bot)) await draw()
       if (inReach && Date.now() - lastSwing >= wait) {
@@ -318,13 +361,26 @@ export async function fightFliers (bot, first, {
     if (!following || status === 'partial') return
     if (status === 'noPath' || status === 'timeout') { if (!noRoute.has(following.id)) noRoute.set(following.id, Date.now()) } else noRoute.delete(following.id)
   }
-  const follow = (mob) => {
-    if (mob === following) return
-    following = mob
-    bot.pathfinder.setGoal(mob ? new GoalBelow(mob, 1) : null, Boolean(mob))
+  const head = (to, goal) => {
+    if (to === following) return
+    following = to
+    bot.pathfinder.setGoal(to ? goal() : null, Boolean(to))
   }
+  const follow = (mob) => head(mob, () => new GoalBelow(mob, 1))
+  const triedLoot = new Map() // rod id -> until when to try for it
+  const lootNear = () => dropsNear(bot, bot.entity.position, LOOT_WITHIN, LOOT)
+    .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+    .find((rod) => {
+      if (!triedLoot.has(rod.id)) triedLoot.set(rod.id, Date.now() + LOOT_MS + LOOT_MS_PER_BLOCK * rod.position.distanceTo(bot.entity.position))
+      return triedLoot.get(rod.id) > Date.now()
+    })
+  let spawner = null // the one we're at
+  const home = { id: 'spawner' } // (to head for)
+  const leash = (mob) => (Math.abs(mob.position.y - spawner.y) <= LEVEL ? LEASH_LEVEL : LEASH)
+  const tooFar = (mob) => spawner && mob.position.distanceTo(spawner) > leash(mob) && mob.position.distanceTo(bot.entity.position) > RIGHT_BY_US
   const gettable = (mob) => {
     if (Date.now() - noRoute.get(mob.id) > noRouteMs + TRY_AGAIN_MS) noRoute.delete(mob.id)
+    if (tooFar(mob)) return false
     return mob.position.y - bot.entity.position.y <= FLIER_HEIGHT &&
       !(noRoute.has(mob.id) && Date.now() - noRoute.get(mob.id) > noRouteMs)
   }
@@ -370,6 +426,40 @@ export async function fightFliers (bot, first, {
         if (!blazeCharging(bot, f)) chargedSince.delete(f.id)
         else if (!chargedSince.has(f.id)) chargedSince.set(f.id, Date.now() - (Date.now() - started < tickMs * 2 ? CHARGE_MS : 0))
       }
+      if (gotWhatWeWanted(bot)) {
+        log('Got all I came for: leaving the blazes be')
+        leaveAlone(bot, first.name, LEAVE_BE_MS) // (until the job is on its way out)
+        break
+      }
+      spawner = spawnerHere(bot, OUT_OF_RANGE)
+      const rod = lootNear()
+      if (rod) {
+        quietSince = standoffSince = null
+        progressAt = Date.now()
+        // (Only stopping for a fireball that's about to land; one in reach on the way gets a swing.)
+        const shot = incoming(bot, seen, FIREBALL_LANDING)
+        const close = fliers.find((f) => reachTo(bot, f) <= FLIER_REACH)
+        if (shot) {
+          note('Shield up: a fireball', shot)
+          follow(null)
+          raise(true)
+          await bot.lookAt(shot.position, true)
+        } else {
+          note('Getting the blaze rod', rod)
+          head(rod, () => new goals.GoalFollow(rod, 0))
+          if (close && Date.now() - lastSwing >= swingWait(bot, swingEveryMs)) {
+            await bot.lookAt(close.position.offset(0, close.height * 0.5, 0), true)
+            await draw()
+            if (Date.now() - lastSwing >= swingWait(bot, swingEveryMs)) {
+              raise(false)
+              bot.attack(close)
+              lastSwing = Date.now()
+            }
+          } else raise(true)
+        }
+        await sleep(tickMs, signal)
+        continue
+      }
       if (!(target?.isValid && fliers.includes(target) && gettable(target))) {
         const next = fliers.find(gettable) ?? fliers[0] ?? null
         if (next !== target) closest = Infinity
@@ -385,14 +475,15 @@ export async function fightFliers (bot, first, {
       }
       quietSince = null
       // None we can get at? Out of their sight they come closer, or lose interest.
-      if (gettable(target) || reachTo(bot, target) <= FLIER_REACH) standoffSince = null
+      const strayed = spawner && bot.entity.position.distanceTo(spawner) > STRAYED && !noRoute.has(home.id)
+      if (gettable(target) || reachTo(bot, target) <= FLIER_REACH || strayed) standoffSince = null
       else standoffSince ??= Date.now()
       if (standoffSince && Date.now() - standoffSince > STANDOFF_MS) {
         if (hides++ >= MAX_HIDES) break
-        note("Can't get to the blaze: getting out of its sight", target, target.position.y - bot.entity.position.y > FLIER_HEIGHT ? ', too high up' : ', no way there')
+        note("Can't get to the blaze: getting out of its sight", target, tooFar(target) ? ', too far from the spawner' : target.position.y - bot.entity.position.y > FLIER_HEIGHT ? ', too high up' : ', no way there')
         follow(null)
         raise(false)
-        await hideFrom(bot, fliers, { signal })
+        await hideFrom(bot, fliers, { signal, near: spawner && { spot: spawner, radius: LEASH } })
         standoffSince = progressAt = Date.now()
         closest = Infinity
         continue
@@ -450,6 +541,9 @@ export async function fightFliers (bot, first, {
         if (gettable(target)) {
           note('Going for the blaze', target)
           follow(target) // the pathfinder turns us toward it as we go, so the shield faces it
+        } else if (strayed) {
+          note('Back to the spawner, not after the blaze', target)
+          head(home, () => new goals.GoalNear(spawner.x, spawner.y, spawner.z, 2))
         } else {
           follow(null)
           await bot.lookAt(aim, true)

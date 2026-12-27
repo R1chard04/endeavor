@@ -28,7 +28,7 @@
     { "markLog": true },
     { "chat": "!auto" },
     { "check": "goes straight for the Nether", "waitFor": "Next: go to the Nether", "timeout": 30 },
-    { "check": "through the portal", "waitFor": "Next: make 7 blaze rods", "timeout": 60 },
+    { "check": "through the portal", "waitFor": "Next: get 7 more blaze rods", "timeout": 60 },
     { "check": "skipped stages 1-5", "notInLog": "Next: (make a|make an|make iron|make torches|stock up|find something|gather blocks|get through)" },
     { "chat": "!auto off" },
     { "wait": 2 }

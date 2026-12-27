@@ -87,3 +87,24 @@ test('a goal with a time limit of its own', async () => {
   await runFor(brain, 300)
   assert.ok(said.some((t) => /Couldn't slow \(it was taking too long\)/.test(t)), said.join('; '))
 })
+
+test("a goal that's never done and does nothing doesn't freeze the bot: other goals get their turn", async () => {
+  let runs = 0
+  let otherRan = false
+  let ticks = 0
+  const ticking = setInterval(() => ticks++, 10)
+  const { brain, said } = brainWith([
+    { name: 'spin', isDone: () => false, run: async () => { runs++; if (runs > 1000) throw new Error('spinning') } },
+    { name: 'other', isDone: () => otherRan, run: async () => { otherRan = true } }
+  ])
+  const stop = new AbortController()
+  const running = brain.run(stop.signal).catch(() => {})
+  await sleep(1200)
+  stop.abort()
+  await running
+  clearInterval(ticking)
+  assert.ok(ticks > 50, `timers kept going: ${ticks}`)
+  assert.ok(runs <= 6, `tried it a few times, not ${runs}`)
+  assert.ok(otherRan)
+  assert.ok(said.some((t) => t.startsWith("Couldn't spin")), said.join('; '))
+})

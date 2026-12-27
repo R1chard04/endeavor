@@ -80,6 +80,11 @@ export function noBuildingNear (bot, spot, radius) {
   if (bot.pathfinder?.movements) bot.pathfinder.movements.keepClear = { spot, radius }
 }
 
+/** The blaze spawner we're at (or within `margin` blocks of its range), or null. */
+export function spawnerHere (bot, margin = 0) {
+  return inSpawnerRange(bot, undefined, margin) ? bot.pathfinder.movements.keepClear.spot : null
+}
+
 /** Are we (or is `pos`) within range of the spawner we know of? */
 export function inSpawnerRange (bot, pos = bot.entity.position, margin = 0) {
   const area = bot.pathfinder?.movements?.keepClear
@@ -159,7 +164,7 @@ export function createMovements (bot) {
     for (const move of moves) if (node.y - move.y > SAFE_DROP) move.cost += (node.y - move.y - SAFE_DROP) * HURTING_DROP_COST
     let fromFloating = null
     return moves.filter((move) => {
-      if (stuckSteps.size > 0 && stuckSteps.get(stepKey(node, move)) > Date.now()) return false
+      if (stuckSteps.size > 0 && (stuckSteps.get(stepKey(node, move)) > Date.now() || stuckSteps.get(`>${cell(move)}`) > Date.now())) return false
       if (cutsLavaCorner(node, move) || overOpenCorner(node, move)) return false
       if (besideLava(move)) move.cost += move.y < node.y ? LANDING_BESIDE_LAVA_COST : lavaRound(move) ? LAVA_AT_OUR_FEET_COST : BESIDE_LAVA_COST
       const floating = floatingFloor(move)
@@ -353,6 +358,8 @@ export function learnStuckSteps (bot, log = () => {}) {
     for (const [key, until] of steps) if (until < now) steps.delete(key)
     const from = bot.entity.position
     if (cell(from) === cell(next)) return
+    // (Planned again all the same? Then it isn't a step from where we stand: no going there at all, for now.)
+    if (steps.has(stepKey(from, next))) steps.set(`>${cell(next)}`, now + STUCK_STEP_MS)
     steps.set(stepKey(from, next), now + STUCK_STEP_MS)
     if (bot.entity.isInWater) steps.set(stepKey(from.offset(0, -1, 0), next), now + STUCK_STEP_MS) // (bobbing up, it plans from a block lower)
     log(`Couldn't make the step from (${cell(from)}) to (${cell(next)}): going another way`)

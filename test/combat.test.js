@@ -9,6 +9,8 @@ import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
 import { attack, reachTo } from '../src/skills/combat.js'
 import { boxIn, canTakeCover, COVER_BLOCKS } from '../src/skills/cover.js'
+import { nearDrop, firmGround } from '../src/skills/footing.js'
+import { fightFor, isLeftAlone } from '../src/skills/mobs.js'
 import { MC_VERSION } from '../src/config.js'
 
 const registry = minecraftData(MC_VERSION)
@@ -138,12 +140,12 @@ function blazeBot ({ blazes, health = 20 }) {
   let walking = null
   bot.pathfinder.setGoal = (goal) => {
     clearInterval(walking)
-    bot.goals.push(goal?.entity?.id ?? null)
+    bot.goals.push(goal?.entity?.id ?? (goal ? 'spawner' : null))
     if (!goal) return
     // The fake pathfinder walks straight at the mob, half a block per step, until it's right under it.
     walking = setInterval(() => {
       const p = bot.entity.position
-      const to = goal.entity.position
+      const to = goal.entity?.position ?? goal
       const dx = to.x - p.x
       const dz = to.z - p.z
       const d = Math.hypot(dx, dz)
@@ -602,4 +604,144 @@ test('building itself up to one: finishes the block and lands on it before it sw
   } finally {
     clearInterval(jumping)
   }
+})
+
+// By a spawner: rods as soon as they drop, and no wandering off.
+const rodAt = (id, x, z = 0) => ({ id, name: 'item', position: new Vec3(x, 64, z), isValid: true, getDroppedItem: () => ({ name: 'blaze_rod' }) })
+const SPAWNER = new Vec3(0, 64, 0)
+function atSpawner (bot) {
+  bot.game = { dimension: 'the_nether' }
+  bot.pathfinder.movements = { keepClear: { spot: SPAWNER, radius: 16 } }
+  return bot
+}
+/** Walking over a rod picks it up. */
+function picksUp (bot) {
+  const timer = setInterval(() => {
+    for (const [key, e] of Object.entries(bot.entities)) {
+      if (e.name === 'item' && Math.hypot(e.position.x - bot.entity.position.x, e.position.z - bot.entity.position.z) <= 1) { e.isValid = false; delete bot.entities[key]; bot.calls.push('rod') }
+    }
+  }, 2)
+  return () => clearInterval(timer)
+}
+
+test('picks up a rod as soon as it drops, with more blazes about (it left them all lying there)', async () => {
+  const near = blazeAt(1, 2.5)
+  const next = blazeAt(2, -7)
+  const bot = atSpawner(blazeBot({ blazes: [near, next] }))
+  const stop = picksUp(bot)
+  bot.attack = (mob) => {
+    bot.calls.push(`hit ${mob.id}`)
+    mob.isValid = false
+    delete bot.entities[mob.id === 1 ? 0 : 1]
+    if (mob.id === 1) bot.entities[9] = rodAt(9, 4)
+  }
+  try {
+    await attack(bot, near, { ...FAST, giveUpAfterMs: 3000 })
+    assert.deepEqual(bot.calls.filter((c) => /hit|rod/.test(c)), ['hit 1', 'rod', 'hit 2'])
+  } finally {
+    stop()
+    bot.stopWalking()
+  }
+})
+
+test("a rod it can't get to doesn't hold up the fight for ever", async () => {
+  const blaze = blazeAt(1, 6)
+  const bot = atSpawner(blazeBot({ blazes: [blaze] }))
+  bot.entities[9] = rodAt(9, 0.5, 3)
+  const setGoal = bot.pathfinder.setGoal
+  bot.pathfinder.setGoal = (goal, ...rest) => setGoal(goal?.entity?.name === 'item' ? null : goal, ...rest)
+  bot.attack = (mob) => { bot.calls.push('hit'); mob.isValid = false; delete bot.entities[0] }
+  try {
+    await attack(bot, blaze, { ...FAST, giveUpAfterMs: 9000 })
+    assert.ok(bot.calls.includes('hit'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('at a spawner, blazes far from it are left to come to us: no going after them, and back if it strayed', async () => {
+  const far = blazeAt(1, 18)
+  const bot = atSpawner(blazeBot({ blazes: [far] }))
+  bot.entity.position = new Vec3(9, 64, 0)
+  setTimeout(() => { far.position = new Vec3(5, 65, 0) }, 400) // it comes to us
+  let hitFrom = null
+  bot.attack = (mob) => { hitFrom = bot.entity.position.clone(); mob.isValid = false; delete bot.entities[0] }
+  let furthest = 0
+  const watch = setInterval(() => { furthest = Math.max(furthest, bot.entity.position.x) }, 2)
+  try {
+    await attack(bot, far, { ...FAST, giveUpAfterMs: 3000 })
+    assert.equal(bot.goals.find(Boolean), 'spawner', 'first back to it')
+    assert.ok(furthest <= 9, `never further out than it was: ${furthest}`)
+    assert.ok(hitFrom, 'and hits it once it is here')
+  } finally {
+    clearInterval(watch)
+    bot.stopWalking()
+  }
+})
+
+test('away from any spawner, it still goes to a blaze that hangs back', async () => {
+  const far = blazeAt(1, 18)
+  const bot = blazeBot({ blazes: [far] })
+  bot.attack = (mob) => { bot.calls.push('hit'); mob.isValid = false; delete bot.entities[0] }
+  try {
+    await attack(bot, far, { ...FAST, giveUpAfterMs: 3000 })
+    assert.ok(bot.goals.includes(1) && bot.calls.includes('hit'))
+  } finally {
+    bot.stopWalking()
+  }
+})
+
+test('ends the fight once it has the rods it came for (there is always another blaze, and the job never got to look)', async () => {
+  const [near, next] = [blazeAt(1, 2.5), blazeAt(2, -2.5)]
+  const bot = atSpawner(blazeBot({ blazes: [near, next] }))
+  let rods = 6
+  bot.inventory.items = () => [{ name: 'blaze_rod', count: rods }]
+  fightFor(bot, 'blaze_rod', 7)
+  bot.attack = (mob) => { bot.calls.push(`hit ${mob.id}`); mob.isValid = false; delete bot.entities[0]; rods++ }
+  try {
+    await attack(bot, near, { ...FAST, giveUpAfterMs: 3000 })
+    assert.deepEqual(bot.calls.filter((c) => /hit/.test(c)), ['hit 1'])
+    assert.ok(isLeftAlone(bot, next), 'and leaves the other be, for the job to get us out')
+  } finally {
+    fightFor(bot, null)
+    bot.stopWalking()
+  }
+})
+
+// Rock up to y = 63 with a cliff at x = 3 (and beyond), the lava sea far below.
+const cliff = (bot, edge = 3) => {
+  bot.goals = []
+  const { setGoal } = bot.pathfinder
+  bot.pathfinder.setGoal = (goal, ...rest) => { bot.goals.push(goal); setGoal(goal, ...rest) }
+  bot.blockAt = (p) => (p.y < 64 && p.x < edge ? { name: 'netherrack', boundingBox: 'block' } : p.y < 40 ? { name: 'lava', boundingBox: 'empty' } : { name: 'air', boundingBox: 'empty' })
+  return bot
+}
+
+test('knows when a hit could knock it into something', () => {
+  const bot = cliff(fakeBot())
+  assert.equal(nearDrop(bot, new Vec3(1.5, 64, 0.5)), true)
+  assert.equal(nearDrop(bot, new Vec3(-1.5, 64, 0.5)), false)
+  bot.entity.position = new Vec3(2.5, 64, 0.5)
+  assert.equal(firmGround(bot, 1)[0].x, 0, 'the nearest spot two blocks clear of the edge')
+})
+
+test('a zombie by a cliff: lets it come, on firm ground, instead of going to it along the edge', async () => {
+  const bot = cliff(fakeBot({ pathStatus: 'success', onHit: (m) => { m.isValid = false } }))
+  bot.entity.position = new Vec3(2.5, 64, 0.5)
+  const zombie = mobAt(2.5, 'zombie')
+  zombie.position = new Vec3(2.5, 64, 9)
+  setTimeout(() => { zombie.position = new Vec3(2.5, 64, 2) }, 150)
+  assert.equal(await attack(bot, zombie, { ...FAST, giveUpAfterMs: 3000 }), true)
+  assert.ok(!bot.goals.some((g) => g?.entity), 'never after it')
+  assert.ok(bot.goals.some((g) => g?.x === 0), 'back from the edge')
+  assert.equal(bot.hits, 1)
+})
+
+test('a magma cube: hits it while it is right there, never goes after it', async () => {
+  const bot = cliff(fakeBot({ pathStatus: 'success' }), 30)
+  const cube = mobAt(2, 'magma_cube')
+  setTimeout(() => { cube.position = new Vec3(8, 64, 0) }, 60) // it hops off
+  assert.equal(await attack(bot, cube, { ...FAST, giveUpAfterMs: 3000 }), false)
+  assert.ok(bot.hits > 0)
+  assert.ok(!bot.goals.some((g) => g?.entity))
 })

@@ -14,7 +14,7 @@ import mineflayer from 'mineflayer'
 import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
 import { createMovements, guardEdges, adjustDrops, learnStuckSteps } from './movement.js'
-import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir, fixBlockSearch, fixWallCollisions, fixHangingOverEdge } from './fixes.js'
+import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir, fixSkippedSteps, fixBlockSearch, fixWallCollisions, fixHangingOverEdge } from './fixes.js'
 import { keepEyesDown } from './skills/gaze.js'
 import { logFights, recordAccidents } from './debug.js'
 import { pathfinder } from './routes.js'
@@ -100,6 +100,7 @@ function connect () {
     fixPathfinderStop(bot)
     fixTowerPlacement(bot)
     fixPathStartInAir(bot)
+    fixSkippedSteps(bot)
     fixBlockSearch(bot)
     fixWallCollisions()
     fixHangingOverEdge(bot)
@@ -180,6 +181,8 @@ function connect () {
       playOnMyOwn()
     } else if (!state.startupJobDone) {
       state.startupJobDone = true
+      // (Started again without --auto, it stood there for minutes: nobody knew it was waiting.)
+      if (!cli.get && !cli.wood) say("I'm waiting for commands. Type !auto and I'll play on my own.")
       runStartupJob(bot, gather, tasks, say)
     }
   })

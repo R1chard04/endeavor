@@ -1,0 +1,143 @@
+{
+  "world": "flat",
+  "about": "Every inventory slot taken: makes room before it crafts, so what it makes isn't lost",
+  "steps": [
+    {
+      "console": "difficulty peaceful"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "item replace entity Endeavor container.0 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.1 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.2 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.3 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.4 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.5 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.6 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.7 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.8 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.9 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.10 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.11 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.12 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.13 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.14 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.15 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.16 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.17 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.18 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.19 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.20 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.21 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.22 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.23 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.24 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.25 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.26 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.27 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.28 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.29 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.30 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.31 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.32 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.33 with minecraft:iron_ingot 64"
+    },
+    {
+      "console": "item replace entity Endeavor container.34 with minecraft:diorite 1"
+    },
+    {
+      "console": "item replace entity Endeavor container.35 with minecraft:blaze_rod 2"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!get blaze_powder 4"
+    },
+    {
+      "trace": 25,
+      "every": 3,
+      "untilLog": "Done: get|couldn't finish"
+    },
+    {
+      "check": "has all four powder",
+      "chat": "!inv",
+      "expect": "4 Blaze Powder"
+    },
+    {
+      "check": "done",
+      "inLog": "Done: get 4 blaze_powder"
+    }
+  ]
+}
