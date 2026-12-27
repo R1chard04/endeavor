@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import minecraftData from 'minecraft-data'
-import { isNight, nightNumber, danger, sleepInBed } from '../src/skills/night.js'
+import { isNight, nightNumber, danger, sleepInBed, fetchBed, bedLeftBehind, hasBed } from '../src/skills/night.js'
 import { Bedtime } from '../src/survival/bedtime.js'
 import { MC_VERSION } from '../src/config.js'
 
@@ -95,4 +95,64 @@ test("says once a night that it has no bed, and doesn't dig in by itself", () =>
   assert.equal(said.length, 1)
   assert.match(said[0], /don't have a bed/)
   assert.deepEqual(ran, [])
+})
+
+/** A bot that puts its bed down and sleeps; packing it up, the bed breaks but the item is left on the ground. */
+function sleeperBot () {
+  const items = ['red_bed']
+  const bot = fakeBot({ items })
+  const blocks = new Map()
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  const blockAt = bot.blockAt
+  Object.assign(bot, {
+    entities: {},
+    heldItem: null,
+    blockAt: (pos) => {
+      const name = blocks.get(key(pos)) ?? blockAt(pos).name
+      return { name, type: registry.blocksByName[name].id, position: pos, boundingBox: name === 'air' ? 'empty' : 'block' }
+    },
+    isABed: (block) => Boolean(block?.name.endsWith('_bed')),
+    equip: async () => {},
+    placeBlock: async (ground) => {
+      const foot = ground.position.offset(0, 1, 0)
+      blocks.set(key(foot), 'red_bed')
+      blocks.set(key(foot.offset(Math.sign(foot.x), 0, 0)), 'red_bed')
+      items.pop()
+    },
+    sleep: async () => { bot.isSleeping = true },
+    wake: async () => { bot.isSleeping = false },
+    // (Walking onto an item picks it up.)
+    pathfinder: { goto: async (goal) => { if (goal.entity) { delete bot.entities[goal.entity.id]; items.push('red_bed') } }, setGoal () {} },
+    collectBlock: {
+      cancelTask: async () => {},
+      collect: async (thing) => {
+        blocks.clear()
+        bot.entities[9] = { id: 9, name: 'item', isValid: true, position: thing.position.offset(0.5, 0, 0.5), getDroppedItem: () => ({ name: 'red_bed' }) }
+        throw new Error('The goal was changed')
+      }
+    }
+  })
+  return bot
+}
+
+test('woken by a zombie, with no time to pick its bed up: goes back for it (it went off to find sheep for another)', async () => {
+  const bot = sleeperBot()
+  const zombieComes = new AbortController()
+  setTimeout(() => zombieComes.abort(new Error('fight zombie')), 100)
+  await assert.rejects(sleepInBed(bot, { signal: zombieComes.signal }), /fight zombie/)
+  assert.equal(hasBed(bot), false)
+  assert.equal(bedLeftBehind(bot), true)
+  assert.equal(await fetchBed(bot), true)
+  assert.equal(hasBed(bot), true)
+  assert.equal(bedLeftBehind(bot), false)
+})
+
+test("the bed it left is gone when it gets back: doesn't look for it again", async () => {
+  const bot = sleeperBot()
+  const zombieComes = new AbortController()
+  setTimeout(() => zombieComes.abort(new Error('fight zombie')), 100)
+  await assert.rejects(sleepInBed(bot, { signal: zombieComes.signal }))
+  bot.entities = {}
+  assert.equal(await fetchBed(bot), false)
+  assert.equal(bedLeftBehind(bot), false)
 })

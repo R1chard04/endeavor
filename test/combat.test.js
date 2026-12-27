@@ -543,3 +543,63 @@ test("a blaze it has killed is done with at once, not hit again while it falls o
     bot.stopWalking()
   }
 })
+
+const spiderAt = (x, y) => ({ name: 'spider', type: 'hostile', position: new Vec3(x, y, 0), width: 1.4, height: 0.9, isValid: true })
+
+test('a spider on the wall right over it, in reach: hits it from there (it jumped about under it, and never swung)', async () => {
+  const goals = []
+  const bot = fakeBot({ onHit: (m) => { if (bot.hits >= 3) m.isValid = false } })
+  bot.pathfinder.setGoal = (goal) => goals.push(goal)
+  const spider = spiderAt(1, 67) // 3.2 blocks from its feet, but 1.4 from its eyes
+  assert.equal(await attack(bot, spider, { ...FAST, giveUpAfterMs: 1000 }), true)
+  assert.equal(bot.hits, 3)
+  assert.equal(goals[1], null, "stood still for it: there's nowhere to climb to")
+})
+
+test('one up out of its reach that it gets no closer to: gives up soon, not after 20 seconds of jumping', async () => {
+  const bot = fakeBot({ pathStatus: 'success' })
+  const started = Date.now()
+  assert.equal(await attack(bot, spiderAt(1, 69), { ...FAST, tooHighMs: 100, giveUpAfterMs: 5000 }), false)
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started}ms`)
+  assert.equal(bot.hits, 0)
+})
+
+test('one up a hill that it is walking up to: keeps going', async () => {
+  const bot = fakeBot({ pathStatus: 'success', onHit: (m) => { m.isValid = false } })
+  const spider = spiderAt(12, 70)
+  const walking = setInterval(() => {
+    const way = spider.position.minus(bot.entity.position)
+    if (way.norm() > 1.5) bot.entity.position = bot.entity.position.plus(way.scaled(0.4 / way.norm()))
+  }, 15)
+  try {
+    assert.equal(await attack(bot, spider, { ...FAST, tooHighMs: 100, giveUpAfterMs: 5000 }), true)
+  } finally {
+    clearInterval(walking)
+  }
+})
+
+test('building itself up to one: finishes the block and lands on it before it swings (it stopped at the top of each jump, and fell back)', async () => {
+  const spider = spiderAt(1, 70.7)
+  let goal = null
+  let building = false
+  const did = []
+  const bot = fakeBot({ onHit: (m) => { did.push(`hit from ${bot.entity.position.y}`); m.isValid = false } })
+  bot.pathfinder.isBuilding = () => building
+  bot.pathfinder.setGoal = (g) => { if (!g && goal) did.push(`stopped at ${bot.entity.position.y.toFixed(1)}`); goal = g; if (!g) building = false }
+  // One jump: up past where it's in reach, and down onto the block it put there.
+  const jump = [66, 66.8, 67.2, 67]
+  const jumping = setInterval(() => {
+    if (!goal || !jump.length) return
+    bot.entity.position = new Vec3(0, jump.shift(), 0)
+    bot.entity.onGround = jump.length === 0
+    building = jump.length > 0
+  }, 30)
+  bot.entity.position = new Vec3(0, 66, 0)
+  bot.entity.onGround = true
+  try {
+    assert.equal(await attack(bot, spider, { ...FAST, tickMs: 5, giveUpAfterMs: 2000 }), true)
+    assert.deepEqual(did.slice(0, 2), ['stopped at 67.0', 'hit from 67'])
+  } finally {
+    clearInterval(jumping)
+  }
+})

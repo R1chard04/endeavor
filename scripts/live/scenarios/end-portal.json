@@ -1,0 +1,127 @@
+{
+  "world": "normal",
+  "about": "From 200 blocks off, with a dozen eyes of ender: throws two to work out where the stronghold is, digs to its portal room, breaks the silverfish spawner, sets its respawn point there, opens the portal and goes through",
+  "steps": [
+    {
+      "console": "difficulty easy"
+    },
+    {
+      "console": "gamerule spawn_mobs false"
+    },
+    {
+      "console": "gamerule keep_inventory true"
+    },
+    {
+      "console": "time set 1000"
+    },
+    {
+      "console": "gamemode spectator Tester"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Tester 60 100 2100"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "console": "execute in minecraft:overworld run spreadplayers 60 2100 0 8 false Endeavor"
+    },
+    {
+      "console": "item replace entity Endeavor armor.head with minecraft:iron_helmet"
+    },
+    {
+      "console": "item replace entity Endeavor armor.chest with minecraft:iron_chestplate"
+    },
+    {
+      "console": "item replace entity Endeavor armor.legs with minecraft:iron_leggings"
+    },
+    {
+      "console": "item replace entity Endeavor armor.feet with minecraft:iron_boots"
+    },
+    {
+      "console": "item replace entity Endeavor weapon.offhand with minecraft:shield"
+    },
+    {
+      "console": "give Endeavor minecraft:iron_sword"
+    },
+    {
+      "console": "give Endeavor minecraft:diamond_pickaxe"
+    },
+    {
+      "console": "give Endeavor minecraft:cooked_beef 32"
+    },
+    {
+      "console": "give Endeavor minecraft:cobblestone 64"
+    },
+    {
+      "console": "give Endeavor minecraft:red_bed"
+    },
+    {
+      "console": "give Endeavor minecraft:ender_eye 14"
+    },
+    {
+      "console": "effect give Endeavor minecraft:instant_health 1 5 true"
+    },
+    {
+      "console": "effect give Endeavor minecraft:saturation 1 10 true"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!stronghold"
+    },
+    {
+      "trace": 420,
+      "every": 15,
+      "follow": true,
+      "untilLog": "The End portal is open|couldn't finish|I died"
+    },
+    {
+      "check": "worked out where it is",
+      "inLog": "The stronghold is at about \\(-(7[5-9]|8[0-5]), 22(3[5-9]|4[0-5])\\)"
+    },
+    {
+      "check": "found the portal room",
+      "inLog": "Found the End portal at \\(-104, 2, 2246\\)"
+    },
+    {
+      "check": "broke the spawner",
+      "console": "execute in minecraft:overworld unless block -100 2 2246 minecraft:spawner",
+      "expect": "Test passed"
+    },
+    {
+      "check": "respawns there",
+      "inLog": "Set my respawn point by the End portal"
+    },
+    {
+      "check": "opened it",
+      "inLog": "The End portal is open"
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!end"
+    },
+    {
+      "trace": 60,
+      "every": 5,
+      "untilLog": "Arrived in the End|couldn't finish"
+    },
+    {
+      "check": "went through",
+      "inLog": "Arrived in the End"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    }
+  ]
+}

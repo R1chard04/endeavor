@@ -21,6 +21,13 @@ export async function craft (bot, itemName, times, { signal, log = () => {} } = 
       // One craft at a time, choosing the recipe fresh each time, so a mix of
       // wood types (3 oak planks + 1 birch) still works.
       let recipe = bot.recipesFor(item.id, null, 1, null)[0]
+      if (!recipe && !table) {
+        // Really nothing to make it with? After a few crafts in a row our view
+        // of the inventory can be behind (seen live: 6 blaze powder gone, but
+        // only here), so look again first.
+        await clearGrid(bot)
+        recipe = bot.recipesFor(item.id, null, 1, null)[0]
+      }
       if (!recipe) {
         if (!table) {
           ({ block: table, placed: placedTable } = await getStation(bot, 'crafting_table', { log }))

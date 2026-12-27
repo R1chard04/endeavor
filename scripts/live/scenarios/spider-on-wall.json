@@ -1,0 +1,81 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "A spider clinging to the wall right over Endeavor, 3 blocks up: it hits it from there. One 6 up: it builds itself up to it. With no blocks to build with: it soon leaves it be (it used to jump about under all three)",
+  "steps": [
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:spider 1.7 102 0.5 {NoAI:1b}"
+    },
+    {
+      "trace": 12,
+      "every": 3,
+      "untilLog": "fight: spider died"
+    },
+    {
+      "check": "killed the one in reach",
+      "inLog": "fight: spider died"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "markLog": true
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:spider 1.7 105 0.5 {NoAI:1b}"
+    },
+    {
+      "trace": 20,
+      "every": 2,
+      "untilLog": "fight: spider died"
+    },
+    {
+      "check": "built up to the higher one",
+      "inLog": "fight: spider died"
+    },
+    {
+      "console": "clear Endeavor minecraft:cobblestone"
+    },
+    {
+      "wait": 1
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -2 99 -2 2 104 2 minecraft:air"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 0.5 99 0.5"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "markLog": true
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:spider 1.7 105 0.5 {NoAI:1b}"
+    },
+    {
+      "trace": 15,
+      "every": 3,
+      "untilLog": "Can't reach the spider"
+    },
+    {
+      "check": "left the one it can't get to",
+      "inLog": "Can't reach the spider"
+    },
+    {
+      "markLog": true
+    },
+    {
+      "wait": 10
+    },
+    {
+      "check": "for good, not straight back to it",
+      "notInLog": "Fighting the spider"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    }
+  ]
+}

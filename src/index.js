@@ -15,6 +15,7 @@ import collectBlockPkg from 'mineflayer-collectblock'
 import { config } from './config.js'
 import { createMovements, guardEdges, adjustDrops } from './movement.js'
 import { fixRegistry, fixToolPlugin, fixPathfinderStop, fixTowerPlacement, fixPathStartInAir, fixBlockSearch, fixWallCollisions, fixHangingOverEdge } from './fixes.js'
+import { keepEyesDown } from './skills/gaze.js'
 import { logFights, recordAccidents } from './debug.js'
 import { pathfinder } from './routes.js'
 import { buildGatherData } from './planner/sources.js'
@@ -26,6 +27,7 @@ import { createCommandHandler, parseItem } from './commands.js'
 import { collect } from './skills/collect.js'
 import { obtain } from './skills/obtain.js'
 import { countItem, inventorySummary } from './skills/inventory.js'
+import { announceBreaks } from './skills/equipment.js'
 
 const { values: cli } = parseArgs({
   options: {
@@ -101,6 +103,7 @@ function connect () {
     fixBlockSearch(bot)
     fixWallCollisions()
     fixHangingOverEdge(bot)
+    keepEyesDown(bot)
 
     bot.pathfinder.setMovements(createMovements(bot))
     guardEdges(bot)
@@ -142,6 +145,7 @@ function connect () {
     const tasks = new TaskRunner(bot, { log, say })
     const brain = new Brain(bot, { gather, log, say })
     new Reflexes(bot, { tasks, log }).start()
+    announceBreaks(bot, say)
     const bedtime = new Bedtime(bot, { tasks, isIdle: () => !state.auto && !tasks.busy, log, say })
     bedtime.start()
 

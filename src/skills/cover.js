@@ -4,12 +4,14 @@
 // in the Nether there's no water to put the fire out. Blazes can't break
 // blocks or get in, and their fireballs don't go through.
 
+import { watch } from './gaze.js'
 import { Vec3 } from 'vec3'
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { BLOCKS, coverBlocks } from './blocks.js'
 import { centerOn } from './night.js'
 import { eat, bestFood } from './eat.js'
-import { equipWeapon, reachTo, holdingShield } from './combat.js'
+import { reachTo, holdingShield } from './combat.js'
+import { equipWeapon, swingWait } from './weapons.js'
 import { isThreat, isDying } from './mobs.js'
 import { sleep } from '../util.js'
 
@@ -36,7 +38,7 @@ export async function stockUpBlocks (bot, want, { signal, log = () => {}, timeLi
   const have = coverBlocks(bot)
   want = Math.ceil(want)
   if (have >= want) return
-  const id = bot.registry.blocksByName.netherrack?.id
+  const id = bot.registry.blocksByName[bot.game?.dimension === 'the_end' ? 'end_stone' : 'netherrack']?.id
   // Never the ground from under us, unless there's plenty more below it: on a
   // ledge over the lava sea, it dug away the ledge, and died in the lava.
   const feet = bot.entity.position.y
@@ -45,7 +47,7 @@ export async function stockUpBlocks (bot, want, { signal, log = () => {}, timeLi
   const blocks = bot.findBlocks({ matching: id, maxDistance: want - have > 48 ? 14 : 10, count: (want - have) * 4 })
     .map((pos) => bot.blockAt(pos)).filter(safe).slice(0, want - have)
   if (blocks.length === 0) return
-  log(`Short of blocks (${have}): digging ${blocks.length} netherrack`)
+  log(`Short of blocks (${have}): digging ${blocks.length} ${blocks[0].name ?? 'more'}`)
   let timer
   const timeUp = new Promise((resolve) => { timer = setTimeout(() => resolve('time up'), timeLimit) })
   try {
@@ -96,8 +98,6 @@ const inReach = (bot) => bot.nearestEntity?.((e) => e.isValid !== false && isThr
 // blaze half a block off took the bot from 16 health to 0 that way.
 async function fightOff (bot, signal, maxMs = FIGHT_OFF_MS) {
   if (!inReach(bot)) return
-  await equipWeapon(bot)
-  const shield = holdingShield(bot)
   const until = Date.now() + maxMs
   let lastSwing = 0
   let up = false
@@ -105,13 +105,14 @@ async function fightOff (bot, signal, maxMs = FIGHT_OFF_MS) {
     for (let mob; (mob = inReach(bot)) && Date.now() < until;) {
       signal?.throwIfAborted()
       // (Low on an enderman: looked in the eyes, it teleports away and comes back.)
-      await bot.lookAt(mob.position.offset(0, mob.height * (mob.name === 'enderman' ? 0.35 : 0.5), 0), true)
-      if (Date.now() - lastSwing >= SWING_EVERY_MS) {
+      await watch(bot, mob.position.offset(0, mob.height * (mob.name === 'enderman' ? 0.35 : 0.5), 0))
+      await equipWeapon(bot) // (every time: it may just have worn out)
+      if (Date.now() - lastSwing >= swingWait(bot, SWING_EVERY_MS)) {
         if (up) bot.deactivateItem() // can't swing with the shield up
         up = false
         bot.attack(mob)
         lastSwing = Date.now()
-      } else if (shield && !up) {
+      } else if (holdingShield(bot) && !up) {
         bot.activateItem(true)
         up = true
       }
@@ -222,6 +223,8 @@ export async function breakOut (bot, { feet, placed }, { signal, from = null } =
 // Put a block at `pos` if it's open, against whatever solid block is next
 // to it. With nothing next to it (a wall spot over the edge of a bridge),
 // first a block under it, against the floor we stand on.
+export const placeAt = (bot, pos, signal) => fill(bot, pos, signal)
+
 async function fill (bot, pos, signal, depth = 0) {
   signal?.throwIfAborted()
   if (solid(bot, pos)) return false

@@ -29,15 +29,15 @@ const JUNK = new Set([
   'moss_block', 'moss_carpet', 'leaf_litter', 'azalea', 'flowering_azalea', 'hanging_roots',
   'glow_lichen', 'small_dripleaf', 'big_dripleaf', 'spore_blossom', 'cobweb', 'smooth_basalt',
   'basalt', 'clay_ball', 'bone', 'rotten_flesh', 'spider_eye', 'dead_bush', 'short_grass', 'fern',
-  // No use for these yet: no bow, no enchanting, no TNT.
-  'arrow', 'lapis_lazuli', 'gunpowder', 'amethyst_shard', 'red_sand', 'mossy_cobblestone'
+  // No use for these yet: no enchanting, no TNT.
+  'lapis_lazuli', 'gunpowder', 'amethyst_shard', 'red_sand', 'mossy_cobblestone'
 ])
 const TOOL_TIERS = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
 const TOOL_KINDS = ['pickaxe', 'axe', 'shovel', 'sword', 'hoe']
 const OUTGROWN_BELOW = TOOL_TIERS.indexOf('iron') // once it holds iron or better, tools below that are junk
 // (Netherrack is what it builds with in the Nether: it used to throw it all
 // away, and ran out of blocks to climb up to a blaze spawner with.)
-const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 4, netherrack: 64 }
+const KEEP_UP_TO = { cobblestone: 64, cobbled_deepslate: 32, dirt: 16, flint: 16, netherrack: 64 }
 // Throw junk away once fewer slots than this are free. Each kind of junk
 // takes a slot of its own (granite, diorite, tuff, gravel...), so mining
 // soon fills the inventory with it.

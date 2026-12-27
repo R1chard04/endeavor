@@ -12,7 +12,7 @@ import { isHandled } from '../src/skills/mobs.js'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
-const { boatSpot, standoff, axisDistance, boatTrap, boatBeside, hunt, healFirst, getEnderPearls, pickEnderman, forestFloor, nextPart, findEndermen, STANDOFF_MIN, STANDOFF_MAX } = await import('../src/nether/pearls.js')
+const { boatSpot, standoff, axisDistance, boatTrap, boatBeside, hunt, healFirst, getEnderPearls, pickEnderman, forestFloor, nextPart, findEndermen, standoffSpot, STANDOFF_MIN, STANDOFF_MAX } = await import('../src/nether/pearls.js')
 const registry = minecraftData(MC_VERSION)
 const CREEPY = registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')
 
@@ -508,4 +508,139 @@ test("goes to the part of the forest by an enderman it can see but can't get at"
   bot.endermen = []
   assert.equal(nextPart(bot, [near, far], []), near, 'none in sight: the nearest')
   assert.equal(nextPart(bot, [near, far], [near, far]), null)
+})
+
+/**
+ * Next to an enderman sitting in a boat at 0.5, 64, 0.5: in its reach, with a
+ * wall of `walls` right behind us. The fake pathfinder goes straight there.
+ */
+function pinnedBot ({ walls = {}, items = [{ name: 'iron_sword', count: 1 }], shield = true, health = 20, hitsToKill = 5 } = {}) {
+  const bot = new EventEmitter()
+  const boat = { id: 3, name: 'oak_boat', position: new Vec3(0.5, 64, 0.5), isValid: true }
+  const enderman = { id: 2, name: 'enderman', type: 'hostile', position: new Vec3(0.5, 64, 0.5), width: 0.6, height: 2.9, isValid: true, metadata: [], vehicle: boat }
+  enderman.metadata[CREEPY] = true
+  const controls = {}
+  Object.assign(bot, {
+    registry,
+    entity: { position: new Vec3(1.95, 64, 0.5), yaw: Math.PI / 2 }, // facing -x, toward it
+    entities: { 2: enderman, 3: boat },
+    health,
+    food: 20,
+    heldItem: null,
+    inventory: { items: () => items, slots: { 45: shield ? { name: 'shield' } : null } },
+    getEquipmentDestSlot: () => 45,
+    blockAt: flatGround(walls),
+    equip: async (item) => { bot.heldItem = item },
+    nearestEntity: (match) => Object.values(bot.entities).find(match) ?? null,
+    pathfinder: {
+      setGoal () {},
+      goto: async (goal) => {
+        bot.went.push(goal.constructor.name)
+        if (goal.constructor.name === 'GoalBlock') bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5)
+        else if (goal.constructor.name === 'GoalInvert') bot.entity.position = new Vec3(0.5, 64, 5.5)
+      }
+    },
+    lookAt: async (pos) => {
+      const way = pos.minus(bot.entity.position)
+      bot.entity.yaw = Math.atan2(-way.x, -way.z)
+    },
+    activateItem () {},
+    deactivateItem () {},
+    setControlState (c, on) { controls[c] = on },
+    went: [],
+    hits: [],
+    attack (e) {
+      if (e !== enderman) { bot.brokeBoat = true; return }
+      bot.hits.push({ with: bot.heldItem?.name, from: axisDistance(bot.entity.position, boat.position) })
+      if (bot.hits.length >= hitsToKill) { enderman.isValid = false; boat.isValid = false }
+    },
+    collectBlock: { collect: async () => {} }
+  })
+  const ticks = setInterval(() => {
+    const step = (controls.forward ? 0.05 : 0) - (controls.back ? 0.05 : 0)
+    const { yaw } = bot.entity
+    if (step) bot.entity.position = bot.entity.position.offset(-Math.sin(yaw) * step, 0, -Math.cos(yaw) * step)
+    bot.emit('physicsTick')
+  }, 5)
+  bot.stop = () => clearInterval(ticks)
+  return { bot, enderman, boat }
+}
+
+// A wall behind us, all along that side.
+const WALL_BEHIND = Object.fromEntries([-4, -3, -2, -1, 0, 1, 2, 3, 4].flatMap((z) => [64, 65].map((y) => [`2,${y},${z}`, 'warped_stem'])))
+// The same all the way round the boat: nowhere better to stand.
+const BOXED_IN = Object.fromEntries([-2, -1, 0, 1, 2].flatMap((a) => [64, 65].flatMap((y) =>
+  [`2,${y},${a}`, `-2,${y},${a}`, `${a},${y},2`, `${a},${y},-2`].map((cell) => [cell, 'warped_stem']))))
+
+test('a wall right behind us, in reach of an enderman in a boat: moves to where it cannot reach us (it stood there taking hits)', async () => {
+  const { bot, enderman } = pinnedBot({ walls: WALL_BEHIND })
+  try {
+    await hunt(bot, enderman)
+    assert.equal(enderman.isValid, false, 'killed it')
+    assert.ok(bot.hits.every((h) => h.from >= STANDOFF_MIN), `hit it from ${bot.hits.map((h) => h.from.toFixed(1))}`)
+  } finally {
+    bot.stop()
+  }
+})
+
+test('the spot to hit it from: not in a wall, not over a drop, not behind the boat', () => {
+  const { bot, enderman, boat } = pinnedBot({ walls: WALL_BEHIND })
+  bot.stop()
+  const spot = standoffSpot(bot, enderman, boat)
+  const apart = axisDistance(spot, boat.position)
+  assert.ok(apart >= STANDOFF_MIN && apart <= STANDOFF_MAX + 0.4, `${apart} from the boat`)
+  assert.ok(spot.x < 2, 'on our side of the wall')
+  bot.blockAt = flatGround(BOXED_IN)
+  assert.equal(standoffSpot(bot, enderman, boat), null, 'walled in all round: nowhere')
+})
+
+test('nowhere better to stand, and no shield or badly hurt: gets clear of it, and leaves it in its boat', async () => {
+  for (const state of [{ shield: false }, { health: 8 }]) {
+    const { bot, enderman } = pinnedBot({ walls: BOXED_IN, ...state })
+    try {
+      await hunt(bot, enderman)
+      assert.deepEqual(bot.went, ['GoalInvert'], 'away from it')
+      assert.equal(bot.hits.length, 0)
+      assert.equal(bot.brokeBoat, undefined, 'letting it out would be worse')
+      assert.equal(enderman.isValid, true)
+    } finally {
+      bot.stop()
+    }
+  }
+})
+
+test('the sword breaks while hitting one in a boat: on with the pickaxe', async () => {
+  const items = [{ name: 'oak_boat', count: 1 }, { name: 'iron_sword', count: 1 }, { name: 'diamond_pickaxe', count: 1 }]
+  const { bot, enderman } = pinnedBot({ items, hitsToKill: 4 })
+  bot.entity.position = new Vec3(3, 64, 0.5)
+  const attack = bot.attack
+  bot.attack = (e) => {
+    attack(e)
+    if (bot.hits.length === 2) { items.splice(1, 1); bot.heldItem = null }
+  }
+  try {
+    await hunt(bot, enderman)
+    assert.deepEqual(bot.hits.map((h) => h.with), ['iron_sword', 'iron_sword', 'diamond_pickaxe', 'diamond_pickaxe'])
+  } finally {
+    bot.stop()
+  }
+})
+
+test("without a shield it doesn't pick an open fight with a calm enderman, nor go looking for one without a boat", async () => {
+  const { bot, enderman, calls } = underBot({ away: 4 })
+  bot.inventory.slots = {}
+  // No room for a boat beside it.
+  bot.blockAt = flatGround(Object.fromEntries([3, 4, 5].flatMap((x) => [-1, 0, 1].map((z) => [`${x},64,${z}`, x === 4 && z === 0 ? 'air' : 'warped_stem']))))
+  bot.attack = () => assert.fail('left it alone')
+  const said = []
+  try {
+    await hunt(bot, enderman, { log: (m) => said.push(m) })
+    assert.ok(!calls.includes('use'), 'no luring it over either')
+    assert.match(said.at(-1), /Leaving the enderman be: I have no shield/)
+    bot.inventory.items = () => [{ name: 'iron_sword', count: 1 }]
+    bot.game = { dimension: 'overworld' }
+    await assert.rejects(getEnderPearls(bot, 1), /no shield and no boat/)
+  } finally {
+    bot.stop()
+  }
 })

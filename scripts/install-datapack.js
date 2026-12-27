@@ -19,4 +19,4 @@ if (!existsSync(worldDir)) {
 const target = join(worldDir, 'datapacks', 'endeavor')
 cpSync(join(repo, 'datapack', 'endeavor'), target, { recursive: true })
 console.log(`Installed the data pack in ${target}.`)
-console.log('Now type "reload" in the server console (or restart the server). Then: function endeavor:nether_kit')
+console.log('Now type "reload" in the server console (or restart the server). Then: function endeavor:nether_kit (or endeavor:end_kit)')

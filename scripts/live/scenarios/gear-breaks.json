@@ -1,0 +1,79 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "Its sword has 3 hits left in it and its shield is nearly gone, with an angry enderman coming: it goes on with its pickaxe and the spare shield (it used to go on with its bare hand, and died)",
+  "steps": [
+    {
+      "console": "gamerule mob_griefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "clear Endeavor minecraft:iron_sword"
+    },
+    {
+      "console": "give Endeavor minecraft:oak_boat"
+    },
+    {
+      "console": "give Endeavor minecraft:iron_sword[damage=247]"
+    },
+    {
+      "console": "item replace entity Endeavor weapon.offhand with minecraft:shield[damage=334]"
+    },
+    {
+      "console": "give Endeavor minecraft:diamond_pickaxe"
+    },
+    {
+      "console": "give Endeavor minecraft:shield"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:enderman 8.5 99 0.5"
+    },
+    {
+      "wait": 1,
+      "about": "a hit in the same tick it's summoned doesn't anger a mob"
+    },
+    {
+      "console": "execute in minecraft:the_nether positioned 8.5 99 0.5 run damage @e[type=minecraft:enderman,distance=..4,limit=1] 1 minecraft:player_attack by Endeavor"
+    },
+    {
+      "trace": 40,
+      "every": 5,
+      "untilLog": "fight: enderman died|I died"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "check": "the sword broke, and it said so",
+      "inLog": "My Iron Sword wore out and broke"
+    },
+    {
+      "check": "went on with the pickaxe",
+      "inLog": "fight: hit enderman with diamond_pickaxe"
+    },
+    {
+      "check": "never with its bare hand, or a boat",
+      "notInLog": "fight: hit enderman with (nothing|oak_boat|cobblestone|cooked_beef|shield)"
+    },
+    {
+      "check": "killed it",
+      "console": "execute in minecraft:the_nether if entity @e[type=minecraft:enderman,x=0,y=99,z=0,distance=..40]",
+      "expect": "Test failed"
+    },
+    {
+      "check": "alive and well",
+      "health": 8
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "check": "holds a shield",
+      "chat": "!inv",
+      "expect": "Wearing: .*Shield"
+    }
+  ]
+}

@@ -12,6 +12,9 @@ import { makePortal } from './skills/portal.js'
 import { goToNether, goHome } from './nether/travel.js'
 import { getBlazeRods } from './nether/blaze.js'
 import { getEnderPearls } from './nether/pearls.js'
+import { openEndPortal, goToEnd } from './end/stronghold.js'
+import { destroyCrystals } from './end/crystals.js'
+import { slayDragon, leaveEnd } from './end/dragon.js'
 import { onTheWayTo } from './skills/journey.js'
 import { at } from './util.js'
 
@@ -31,6 +34,10 @@ const HELP = [
   '!rods [n] - get blaze rods from a Nether fortress (default 7)',
   '!pearls [n] - get ender pearls from endermen, best in a warped forest (default 12)',
   '!portal - build and light a Nether portal here (I get the obsidian and flint and steel first)',
+  '!stronghold - find the stronghold with eyes of ender, and open its End portal',
+  '!end - go to the End, through the portal I opened',
+  '!crystals - destroy the crystals in the End',
+  '!dragon - destroy the crystals, then kill the ender dragon',
   '!sleep - sleep in my bed, or dig in for the night (I also go to bed by myself at night when idle)',
   '!inv - list what I am carrying',
   '!stop - stop what I am doing (including !auto, and going to bed tonight)'
@@ -114,7 +121,7 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
     },
 
     home () {
-      job('go home', (signal) => goHome(bot, opts(signal)))
+      job('go home', (signal) => (bot.game.dimension === 'the_end' ? leaveEnd : goHome)(bot, opts(signal)))
     },
 
     rods (args) {
@@ -132,6 +139,30 @@ export function createCommandHandler (bot, { gather, tasks, brain, config, log, 
 
     portal () {
       job('build a Nether portal', (signal) => makePortal(bot, gather, opts(signal)))
+    },
+
+    stronghold () {
+      job('open the End portal', async (signal) => {
+        // Make eyes of ender first, if it has what they're made of.
+        const more = Math.min(countItem(bot, 'ender_pearl'), 2 * countItem(bot, 'blaze_rod') + countItem(bot, 'blaze_powder'))
+        if (more > 0) await obtain(bot, gather, 'ender_eye', countItem(bot, 'ender_eye') + more, opts(signal))
+        await openEndPortal(bot, opts(signal))
+      })
+    },
+
+    end () {
+      job('go to the End', (signal) => goToEnd(bot, opts(signal)))
+    },
+
+    crystals () {
+      job('destroy the End crystals', (signal) => destroyCrystals(bot, opts(signal)))
+    },
+
+    dragon () {
+      job('kill the ender dragon', async (signal) => {
+        await destroyCrystals(bot, opts(signal))
+        await slayDragon(bot, opts(signal))
+      })
     },
 
     sleep () {

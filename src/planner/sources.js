@@ -19,7 +19,9 @@ const HUNTS = {
   mutton: { mobs: ['sheep'], perKill: 1.5 },
   chicken: { mobs: ['chicken'], perKill: 1 },
   feather: { mobs: ['chicken'], perKill: 1 },
-  rabbit: { mobs: ['rabbit'], perKill: 0.5 }
+  rabbit: { mobs: ['rabbit'], perKill: 0.5 },
+  // Stage 7, a bow. Spiders come out at night (see goals.js).
+  string: { mobs: ['spider', 'cave_spider'], perKill: 1 }
 }
 
 // furnace output -> input
@@ -122,6 +124,8 @@ export function buildGatherData (mcData) {
   for (const [out, input] of Object.entries(SMELTS)) {
     if (mcData.itemsByName[out] && mcData.itemsByName[input]) smelts.set(out, [input])
   }
+  rarity.set('string', 5) // (four make a wool, but a bed's no reason to go after spiders)
+
   smelts.set('charcoal', logs) // any log burns down to charcoal
 
   const fills = new Map(

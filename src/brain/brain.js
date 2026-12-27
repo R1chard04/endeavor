@@ -5,10 +5,10 @@
 import { buildGoals } from './goals.js'
 import { sleep } from '../util.js'
 
-const GOAL_TIME_LIMIT_MS = 10 * 60_000 // give up on a goal that takes longer than this
+const GOAL_TIME_LIMIT_MS = 10 * 60_000 // give up on a goal that takes longer than this (unless it has a timeLimitMs of its own)
 const FIRST_RETRY_MS = 30_000
 const MAX_RETRY_MS = 5 * 60_000
-const PRIORITY_CHECK_MS = 2000 // how often to check whether something more important came up
+const PRIORITY_CHECK_MS = 1000 // how often to check whether something more important came up
 
 export class Brain {
   /** @param opts.goals - override the goal list (used by the tests) */
@@ -51,8 +51,9 @@ export class Brain {
     // And if something more important comes up (night falls, we get hungry),
     // drop this goal for now: the loop will pick the more important one.
     const switchTo = new AbortController()
-    const goalSignal = AbortSignal.any([signal, switchTo.signal, AbortSignal.timeout(GOAL_TIME_LIMIT_MS)])
+    const goalSignal = AbortSignal.any([signal, switchTo.signal, AbortSignal.timeout(goal.timeLimitMs ?? GOAL_TIME_LIMIT_MS)])
     const rank = this.goals.indexOf(goal)
+    let wanted = null // what was more important at the last check
     const watcher = setInterval(() => {
       // Done some other way (picked one up, someone gave it to us)? Move on.
       if (goal.isDone()) {
@@ -61,7 +62,12 @@ export class Brain {
         return
       }
       const next = this.next()
-      if (next && this.goals.indexOf(next) < rank) {
+      // Only if it still is at the next check: while it's crafting, what we
+      // have is on the crafting grid for a moment, and seems to be gone.
+      const urgent = next && this.goals.indexOf(next) < rank ? next : null
+      const still = urgent && urgent === wanted
+      wanted = urgent
+      if (still) {
         clearInterval(watcher)
         this.say(`Dropping "${goal.name}" for now: ${next.name}`)
         switchTo.abort()
@@ -95,7 +101,7 @@ export class Brain {
 
   /** A one-line status for chat. */
   status () {
-    const done = this.goals.filter((g) => g.milestone && g.isDone()).map((g) => g.label)
+    const done = this.goals.filter((g) => g.milestone && (g.achieved ?? g.isDone)()).map((g) => g.label)
     const next = this.next()
     return `Working on: ${next?.name ?? 'nothing'}. Done: ${done.join(', ') || 'nothing yet'}.`
   }

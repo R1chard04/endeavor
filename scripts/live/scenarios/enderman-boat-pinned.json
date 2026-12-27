@@ -1,0 +1,56 @@
+{
+  "world": "flat",
+  "setup": "nether-arena",
+  "about": "Hitting an enderman in a boat, Endeavor ends up right beside it with a wall at its back: it moves to where the enderman can't reach it (it used to stand there taking its hits)",
+  "steps": [
+    {
+      "console": "gamerule mob_griefing false"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill -24 98 -24 24 98 24 minecraft:warped_nylium"
+    },
+    {
+      "console": "give Endeavor minecraft:oak_boat"
+    },
+    {
+      "console": "execute in minecraft:the_nether run summon minecraft:oak_boat 4.5 99 0.5 {Passengers:[{id:\"minecraft:enderman\",attributes:[{id:\"minecraft:max_health\",base:100}],Health:100f}]}"
+    },
+    {
+      "wait": 2
+    },
+    {
+      "chat": "!pearls 1"
+    },
+    {
+      "trace": 20,
+      "every": 2,
+      "untilLog": "fight: hit enderman"
+    },
+    {
+      "console": "execute in minecraft:the_nether run fill 6 99 -5 6 101 5 minecraft:warped_stem"
+    },
+    {
+      "console": "execute in minecraft:the_nether run tp Endeavor 5.65 99 0.5"
+    },
+    {
+      "trace": 40,
+      "every": 2,
+      "untilLog": "Boat fight over|I died"
+    },
+    {
+      "check": "killed it in the boat",
+      "inLog": "Boat fight over after .*: killed it"
+    },
+    {
+      "check": "hardly touched",
+      "health": 15
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!stop"
+    }
+  ]
+}

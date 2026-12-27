@@ -241,3 +241,82 @@ test("hurt by blazes with nothing to wall itself in with: gets out of their sigh
   assert.match(lines[0], /^Hiding from the blaze at \(5, 65, 0\), 5 blocks to the east, 1 up \(I'm at \(0, 64, 0\), health 8, 0 blocks to wall myself in with\)/)
   assert.match(lines[1], /nowhere to hide/)
 })
+
+test('hurt and unarmed by an enderman in a boat: a few steps away, not walling itself in beside it', () => {
+  const boat = { name: 'oak_boat', position: new Vec3(2, 64, 0.5), isValid: true }
+  const enderman = { id: 7, name: 'enderman', type: 'hostile', position: new Vec3(2, 64, 0.5), isValid: true, metadata: [], vehicle: boat }
+  enderman.metadata[registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')] = true
+  const bot = fakeBot({ mobs: [enderman], items: Array(20).fill('cobblestone') })
+  bot.health = 10
+  assert.equal(reflexes(bot).mostUrgent().name, 'get clear of the enderman in the boat')
+  boat.position = new Vec3(5, 64, 0.5)
+  assert.equal(reflexes(bot).mostUrgent(), null, 'out of its reach: nothing to run from')
+})
+
+test('its sword gone, it still stands up to an enderman with the pickaxe', () => {
+  const enderman = { id: 7, name: 'enderman', type: 'hostile', position: new Vec3(2, 64, 0.5), isValid: true, metadata: [] }
+  enderman.metadata[registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')] = true
+  const bot = fakeBot({ mobs: [enderman], items: ['diamond_pickaxe', ...Array(20).fill('cobblestone')] })
+  bot.health = 10
+  assert.equal(reflexes(bot).mostUrgent().name, 'fight enderman')
+})
+
+test("a spider up on the wall it couldn't get at: leaves it be until it's really in reach (it went back to it every time)", () => {
+  const spider = { id: 9, name: 'spider', type: 'hostile', position: new Vec3(1.5, 69, 0.5), width: 1.4, height: 0.9, isValid: true, metadata: [] }
+  const bot = fakeBot({ mobs: [spider], items: ['iron_sword'] })
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent().name, 'fight spider')
+  r.unreachable.set(spider.id, Date.now() + 30_000) // (as after giving up on it)
+  assert.equal(r.mostUrgent(), null, '5 blocks up')
+  spider.position = new Vec3(1.5, 67.8, 0.5)
+  assert.equal(r.mostUrgent()?.name, 'fight spider', 'down to where it can hit it')
+})
+
+test("the dragon's breath: out of it before anything else, a fight too (one in there killed it)", () => {
+  const cloud = { id: 9, name: 'area_effect_cloud', isValid: true, position: new Vec3(1, 64, 1), metadata: [] }
+  const enderman = { id: 10, name: 'enderman', type: 'hostile', position: new Vec3(3, 64, 0.5), height: 2.9, isValid: true, metadata: [] }
+  const bot = fakeBot({ items: ['iron_sword'], mobs: [enderman] })
+  bot.entities = { 9: cloud, 10: enderman }
+  bot.game = { dimension: 'the_end' }
+  const r = reflexes(bot)
+  r.lastHurtAt = Date.now()
+  r.lastAttacker = enderman
+  assert.equal(r.mostUrgent()?.name, "get out of the dragon's breath")
+  cloud.position = new Vec3(20, 64, 1)
+  assert.notEqual(r.mostUrgent()?.name, "get out of the dragon's breath")
+})
+
+test("up on a tower, an angry enderman on the ground isn't worth coming down for", () => {
+  const angry = []
+  angry[registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')] = true
+  const enderman = { id: 10, name: 'enderman', type: 'hostile', position: new Vec3(3, 64, 0.5), height: 2.9, isValid: true, metadata: angry }
+  const bot = fakeBot({ items: ['iron_sword'], mobs: [enderman] })
+  bot.entities = { 10: enderman }
+  bot.game = { dimension: 'the_end' }
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent()?.name, 'fight enderman')
+  bot.entity.position = new Vec3(0.5, 69, 0.5)
+  assert.equal(r.mostUrgent(), null)
+})
+
+test('badly hurt with more than one angry enderman about: walls itself in while none is right at it', () => {
+  const angry = []
+  angry[registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')] = true
+  const enderman = (id, x) => ({ id, name: 'enderman', type: 'hostile', position: new Vec3(60 + x, 64, 0.5), height: 2.9, isValid: true, metadata: angry })
+  const [near, far] = [enderman(1, 7), enderman(2, 12)]
+  const bot = fakeBot({ items: ['iron_sword'], mobs: [near, far] })
+  const blocks = { name: 'cobblestone', count: 64 }
+  const items = bot.inventory.items
+  bot.inventory.items = () => [...items(), blocks]
+  bot.game = { dimension: 'the_end' }
+  bot.entity.position = new Vec3(60.5, 64, 0.5)
+  bot.entities = { 1: near }
+  assert.equal(retreatAt(bot, near), 0, 'just the one: fight on')
+  bot.entities[2] = far
+  assert.ok(retreatAt(bot, near) >= 6)
+  near.position = new Vec3(62, 64, 0.5)
+  assert.equal(retreatAt(bot, near), 0, 'right at us: hit back')
+  // By the middle of the island, the dragon's head comes through the walls.
+  bot.entity.position = new Vec3(2.5, 64, 7.5)
+  assert.equal(retreatAt(bot, far), 0)
+})

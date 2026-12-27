@@ -134,9 +134,9 @@ test('swings short of full strength (no sweep) with a bystander beside the targe
       activateItem () {},
       deactivateItem () {},
       blockAt: () => ({ name: 'air' }),
-      heldItem: null
+      heldItem: { name: 'iron_sword' } // (only swords sweep)
     })
-    bot.inventory.items = () => []
+    bot.inventory.items = () => [{ name: 'iron_sword' }]
     await attack(bot, target, { swingEveryMs: 200, tickMs: 5 })
     const gaps = times.slice(1).map((t, i) => t - times[i])
     return gaps.reduce((a, b) => a + b, 0) / gaps.length

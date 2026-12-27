@@ -24,7 +24,7 @@
     { "check": "the data pack loaded", "console": "datapack list enabled", "expect": "file/endeavor" },
     { "check": "the kit function ran", "console": "function endeavor:nether_kit", "expect": "Running function endeavor:nether_kit|Executed" },
     { "wait": 2 },
-    { "check": "has the kit", "chat": "!inv", "expect": "Golden Boots.*Oak Boat.*Wearing: Iron Helmet, Iron Chestplate, Iron Leggings, Iron Boots, Shield" },
+    { "check": "has the kit", "chat": "!inv", "expect": "(?=.*Golden Boots)(?=.*Oak Boat)(?=.*2 Iron Sword)(?=.*1 Shield,).*Wearing: Iron Helmet, Iron Chestplate, Iron Leggings, Iron Boots, Shield" },
     { "markLog": true },
     { "chat": "!auto" },
     { "check": "goes straight for the Nether", "waitFor": "Next: go to the Nether", "timeout": 30 },

@@ -13,7 +13,10 @@ item replace entity Endeavor weapon.offhand with minecraft:shield
 give Endeavor minecraft:golden_boots
 
 # Tools (a diamond pickaxe counts for every pickaxe goal before it).
+# A spare sword and shield too: the first ones wear out on the trip.
 give Endeavor minecraft:iron_sword
+give Endeavor minecraft:iron_sword
+give Endeavor minecraft:shield
 give Endeavor minecraft:diamond_pickaxe
 give Endeavor minecraft:flint_and_steel
 give Endeavor minecraft:water_bucket

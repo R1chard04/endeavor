@@ -56,3 +56,12 @@ test("a craft that gave nothing says so, and the ingredients come back", async (
   await assert.rejects(craft(bot, 'stick', 1), /Crafting Stick didn't work/)
   assert.equal(countItem(bot, 'oak_planks'), 2)
 })
+
+test("ingredients that only seem to be gone: looks again before it goes for a crafting table (it lost 6 blaze powder that way)", async () => {
+  const bot = fakeBot({ ender_pearl: 2 }, (inv) => { inv.set('blaze_powder', 0); inv.set('ender_eye', (inv.get('ender_eye') ?? 0) + 1) })
+  let behind = true
+  bot._syncWindow = async () => { behind = false }
+  bot.recipesFor = () => (behind ? [] : [{ requiresTable: false, result: { count: 1 } }])
+  await craft(bot, 'ender_eye', 1)
+  assert.equal(countItem(bot, 'ender_eye'), 1)
+})

@@ -3,7 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import minecraftData from 'minecraft-data'
@@ -11,6 +11,7 @@ import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
 const { buildGoals, likeliestBoat, blazeRodsWorth, pearlsWorth } = await import('../src/brain/goals.js')
+const { noteEnd } = await import('../src/nether/travel.js')
 const registry = minecraftData(MC_VERSION)
 
 // Everything stages 1-5 ask for, a lit portal in sight, daytime.
@@ -53,8 +54,9 @@ const READY = { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 8 }
 test('in the Nether: blaze rods, then ender pearls, then home', () => {
   assert.equal(next(fakeBot({ dimension: 'the_nether', items: READY })), 'make 7 blaze rods')
   assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, blaze_rod: 7 } })), 'make 12 ender pearls')
-  assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })), 'come home from the Nether')
-  assert.equal(next(fakeBot({ items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })), null, 'home with the lot: stage 6 done')
+  assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })), 'make 12 ender pearls', 'two to spare, while it is there')
+  assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, blaze_rod: 7, ender_pearl: 14 } })), 'come home from the Nether')
+  assert.equal(next(fakeBot({ items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })), 'make 12 eyes of ender', 'home with twelve: enough, stage 7')
 })
 
 test('in the Nether, the overworld goals wait (a used-up torch is no reason to look for coal there)', () => {
@@ -72,7 +74,7 @@ test("powder and eyes of ender count toward what they're made of", () => {
 })
 
 test("once there's a full set, it doesn't go back for a boat or golden boots", () => {
-  assert.equal(next(fakeBot({ items: { blaze_rod: 7, ender_pearl: 12 } })), null)
+  assert.equal(next(fakeBot({ items: { blaze_rod: 7, ender_pearl: 12 } })), 'make 12 eyes of ender')
 })
 
 test('a boat from the wood it has most of', () => {
@@ -91,4 +93,110 @@ test('not off to the Nether without enough food and blocks to stay alive there',
   const bot = fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 8, cooked_beef: 8 } })
   const trip = buildGoals(bot, { gather: {}, log: () => {}, say: () => {} }).find((g) => g.name === 'go to the Nether')
   await assert.rejects(trip.run(), /not ready for the Nether: I need more blocks/)
+})
+
+// Items with wear: { iron_sword: [uses left, ...] } on top of the kit.
+function wornBot (wear, options) {
+  const bot = fakeBot(options)
+  const items = bot.inventory.items
+  bot.inventory.items = () => [
+    ...items().filter((i) => !(i.name in wear)),
+    ...Object.entries(wear).flatMap(([name, uses]) => uses.map((left) => ({ name, count: 1, maxDurability: 1000, durabilityUsed: 1000 - left })))
+  ]
+  return bot
+}
+
+test('a spare sword and shield before the trip, unless the ones it has will last (both broke in the Nether, in the middle of fights)', () => {
+  assert.equal(next(wornBot({ iron_sword: [250] }, { items: READY })), 'make a spare sword for the Nether')
+  assert.equal(next(wornBot({ iron_sword: [250, 250], shield: [336] }, { items: READY })), 'make a spare shield for the Nether')
+  assert.equal(next(wornBot({ iron_sword: [250, 60], shield: [336, 336] }, { items: READY })), 'go to the Nether')
+  assert.equal(next(wornBot({ iron_sword: [5], shield: [5] }, { items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })), 'make 12 eyes of ender', 'no trip to make')
+})
+
+test('sword and shield both gone in the Nether: home for new ones, unless a boat will do for the last pearls', () => {
+  const inNether = (items) => next(fakeBot({ dimension: 'the_nether', items: { ...READY, ...items } }))
+  assert.equal(inNether({ shield: 0 }), 'go home for a new sword and shield', 'blazes: not without a shield')
+  assert.equal(inNether({ stone_sword: 0, iron_sword: 0 }), 'go home for a new sword and shield')
+  assert.equal(inNether({ blaze_rod: 7, shield: 0 }), 'make 12 ender pearls', 'a boat holds an enderman')
+  assert.equal(inNether({ blaze_rod: 7, shield: 0, oak_boat: 0 }), 'go home for a new sword and shield')
+  assert.equal(inNether({ blaze_rod: 7, ender_pearl: 14, shield: 0, oak_boat: 0 }), 'come home from the Nether')
+})
+
+// Stage 7. What it knows about the End is kept in the state file.
+const knowing = (end, check) => {
+  rmSync(process.env.ENDEAVOR_STATE, { force: true })
+  noteEnd(end)
+  try { check() } finally { rmSync(process.env.ENDEAVOR_STATE, { force: true }) }
+}
+const OFF = { ...READY, blaze_rod: 0, ender_eye: 12 }
+
+test('the End: eyes of ender, blocks, food, then the portal, and in', () => {
+  assert.equal(next(fakeBot({ items: { ...OFF, cobblestone: 5 } })), 'gather blocks for the End')
+  assert.equal(next(fakeBot({ items: { ...OFF, cooked_beef: 6 } })), 'stock up on food for the End')
+  assert.equal(next(fakeBot({ items: OFF })), 'make an End portal')
+  knowing({ open: true }, () => assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 0 } })), 'go to the End'))
+  knowing({ open: true }, () => assert.equal(next(fakeBot({ dimension: 'the_end', items: { ...OFF, ender_eye: 0 } })), 'make a dead ender dragon'))
+  knowing({ open: true, slain: true }, () => assert.equal(next(fakeBot({ dimension: 'the_end', items: OFF })), 'leave the End'))
+  knowing({ open: true, slain: true }, () => assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 0 } })), null, 'all done'))
+})
+
+test('an eye that broke, thrown on the way, is no reason to go back to the Nether; missing some at the portal is', () => {
+  knowing({ sighting: { x: 0, z: 0, dx: 1, dz: 0 } }, () => assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 11 } })), 'make an End portal'))
+  knowing({ stronghold: { x: 900, z: 0 }, portal: { x: 900, y: 20, z: 0 }, empty: 2 }, () => {
+    assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 0 } })), 'go to the Nether')
+    assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...OFF, ender_eye: 0 } })), 'make 7 blaze rods')
+    assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 2 } })), 'make an End portal')
+  })
+})
+
+test('with its bed put down by the portal, it does not go off for wool, or stop for the night', () => {
+  const bot = fakeBot({ items: { ...OFF, red_bed: 0, cooked_beef: 3 } })
+  bot.time = { timeOfDay: 15000, time: 15000 }
+  bot.entity.position = { x: 5, y: 22, z: 0 }
+  knowing({ stronghold: { x: 0, z: 0 }, portal: { x: 0, y: 20, z: 0 }, bed: { x: 6, y: 20, z: 0 }, empty: 3 }, () => assert.equal(next(bot), 'make an End portal'))
+})
+
+test('string for a bow: spiders at night, if it is fit for a fight', () => {
+  const at = (items, health = 20) => {
+    const bot = fakeBot({ items: { ...OFF, ...items } })
+    Object.assign(bot, { health, time: { timeOfDay: 15000, time: 15000 } })
+    bot.inventory.slots = { 5: { name: 'iron_chestplate' } } // (the fake bot wears everything in slot 5)
+    return next(bot)
+  }
+  assert.equal(at({}), 'hunt spiders for string')
+  assert.equal(at({}, 9), 'get through the night')
+  assert.equal(at({ string: 3 }), 'get through the night')
+  assert.equal(at({ bow: 1 }), 'get through the night')
+  assert.equal(next(fakeBot({ items: { ...OFF, string: 3 } })), 'make a bow')
+  assert.equal(next(fakeBot({ items: { ...OFF, bow: 1 } })), 'make arrows')
+})
+
+test('!status only lists what it really has done', () => {
+  const goals = buildGoals(fakeBot({ items: READY }), { gather: {}, log: () => {}, say: () => {} })
+  const listed = goals.filter((g) => g.milestone && g.achieved()).map((g) => g.label)
+  for (const label of ['7 blaze rods', '12 ender pearls', '12 eyes of ender', 'an End portal', 'a dead ender dragon']) assert.ok(!listed.includes(label), label)
+  assert.ok(listed.includes('a shield'))
+})
+
+test('with all the rods and pearls it needs, it does not build a Nether portal first', () => {
+  const bot = fakeBot({ items: { ...READY, blaze_rod: 7, ender_pearl: 12 } })
+  bot.findBlock = () => null
+  assert.equal(next(bot), 'make 12 eyes of ender')
+})
+
+test('making eyes of ender, with the pearls on the crafting grid: still not off to the Nether', () => {
+  let items = { ...READY, blaze_rod: 7, ender_pearl: 12 }
+  const bot = fakeBot()
+  bot.inventory.items = () => Object.entries({ ...KIT, ...items }).map(([name, count]) => ({ name, count }))
+  const goals = buildGoals(bot, { gather: {}, log: () => {}, say: () => {} })
+  const now = () => goals.find((g) => !g.isDone())?.name
+  assert.equal(now(), 'make 12 eyes of ender')
+  items = { ...READY, blaze_powder: 9, ender_eye: 5 }
+  assert.equal(goals.find((g) => g.name === 'go to the Nether').isDone(), true)
+})
+
+test('back at its bed by the portal after dying in the End: straight in again, not off for a few more blocks', () => {
+  const bot = fakeBot({ items: { ...OFF, ender_eye: 0, red_bed: 0, cobblestone: 20, cooked_beef: 4 } })
+  bot.entity.position = { x: 5, y: 22, z: 0 }
+  knowing({ stronghold: { x: 0, z: 0 }, portal: { x: 0, y: 20, z: 0 }, bed: { x: 6, y: 20, z: 0 }, empty: 0, open: true }, () => assert.equal(next(bot), 'go to the End'))
 })

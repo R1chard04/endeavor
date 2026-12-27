@@ -28,8 +28,8 @@ test('keeps flint (for flint and steel), throws away cave clutter', () => {
 
 test('throws away tools it has outgrown (with iron or better of the same kind), arrows and lapis', () => {
   const names = (items) => junkToToss(items.map((name) => ({ name, count: 1 }))).map((t) => t.name).sort()
-  assert.deepEqual(names(['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'stone_sword', 'iron_sword', 'arrow', 'lapis_lazuli']),
-    ['arrow', 'lapis_lazuli', 'stone_pickaxe', 'stone_sword', 'wooden_pickaxe'])
+  assert.deepEqual(names(['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'stone_sword', 'iron_sword', 'bone', 'lapis_lazuli']),
+    ['bone', 'lapis_lazuli', 'stone_pickaxe', 'stone_sword', 'wooden_pickaxe'])
   assert.deepEqual(names(['wooden_pickaxe', 'stone_pickaxe', 'stone_axe']), [], 'nothing better yet: keep them')
 })
 

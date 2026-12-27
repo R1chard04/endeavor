@@ -24,7 +24,7 @@ export function bestArmorPiece (items, slot) {
 
 /** What's in an armor slot (or 'off-hand') right now. */
 export function worn (bot, slot) {
-  return bot.inventory.slots[bot.getEquipmentDestSlot(slot)] ?? null
+  return bot.inventory.slots?.[bot.getEquipmentDestSlot(slot)] ?? null
 }
 
 /**
@@ -44,8 +44,33 @@ export async function wearBestGear (bot) {
     const best = bestArmorPiece(bot.inventory.items(), slot)
     if (best && armorRank(best.name) > armorRank(worn(bot, slot)?.name)) await bot.equip(best, slot)
   }
-  const shield = items.find((i) => i.name === 'shield')
-  if (shield && worn(bot, 'off-hand')?.name !== 'shield') await bot.equip(shield, 'off-hand')
+  await holdShield(bot)
+}
+
+const takingShield = new WeakMap() // bot -> the move that's under way (two at once would trip over each other)
+
+/** Hold a shield in the other hand, if we have one that isn't there yet (a spare, when ours broke). */
+export async function holdShield (bot) {
+  if (takingShield.has(bot)) return takingShield.get(bot)
+  if (!bot.getEquipmentDestSlot || worn(bot, 'off-hand')?.name === 'shield') return
+  const shield = bot.inventory.items().find((i) => i.name === 'shield')
+  if (!shield) return
+  const move = bot.equip(shield, 'off-hand').finally(() => takingShield.delete(bot))
+  takingShield.set(bot, move)
+  return move
+}
+
+// The server says so when something we hold or wear wears out.
+const BREAKS = { 47: 'hand', 48: 'off-hand', 49: 'head', 50: 'torso', 51: 'legs', 52: 'feet' }
+
+/** Say so when something wears out: from outside, a sword breaking looks like it put its sword away. */
+export function announceBreaks (bot, say) {
+  bot._client.on('entity_status', ({ entityId, entityStatus }) => {
+    const slot = BREAKS[entityStatus]
+    if (!slot || entityId !== bot.entity?.id) return
+    const item = slot === 'hand' ? bot.heldItem : worn(bot, slot)
+    say(`My ${item?.displayName ?? 'gear'} wore out and broke`)
+  })
 }
 
 export function hasShield (bot) {

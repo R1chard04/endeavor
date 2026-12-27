@@ -6,7 +6,8 @@ import { Vec3 } from 'vec3'
 import { placeNearby, goNear, pickUp } from './stations.js'
 import { nearestHostile } from './combat.js'
 import { getAshore, inOrOnWater } from './swimming.js'
-import { sleep, waitFor } from '../util.js'
+import { pickUpDrops } from './drops.js'
+import { sleep, waitFor, at } from '../util.js'
 
 const { goals } = pathfinderPkg
 
@@ -76,6 +77,35 @@ export function hasBed (bot) {
   return Boolean(bedItem(bot)) || Boolean(freeBed(bot))
 }
 
+const leftBed = new WeakMap() // bot -> where we had to leave our bed
+const BED_DROPS = 8 // blocks
+
+/** Is there a bed of ours to go back for? */
+export const bedLeftBehind = (bot) => leftBed.has(bot) && !bedItem(bot)
+
+/**
+ * Go back for the bed we had to leave (woken by a zombie, there are only a
+ * few seconds to pack it up). Resolves to true if we have it again. It used
+ * to go looking for sheep to make another, from deep underground.
+ */
+export async function fetchBed (bot, { signal, log = () => {} } = {}) {
+  const spot = leftBed.get(bot)
+  if (!spot) return false
+  if (bedItem(bot)) { leftBed.delete(bot); return true }
+  log(`Going back for the bed I left at ${at(spot)}`)
+  try {
+    await goNear(bot, spot, 2)
+    if (bot.isABed(bot.blockAt(spot))) await pickUp(bot, bot.blockAt(spot), log)
+    else await pickUpDrops(bot, spot, { signal, radius: BED_DROPS, names: bedBlockNames(bot) })
+  } catch (err) {
+    signal?.throwIfAborted() // (a fight on the way: try again after it)
+    log(`Couldn't get back to my bed: ${err.message}`)
+  }
+  signal?.throwIfAborted()
+  leftBed.delete(bot)
+  return Boolean(bedItem(bot))
+}
+
 /**
  * Sleep until morning: in our own bed if we carry one (put down, then taken
  * along in the morning), otherwise in a free one nearby. Our own first, so
@@ -123,6 +153,7 @@ export async function sleepInBed (bot, { signal, log = () => {} } = {}) {
         await pickUp(bot, bed, log)
       } finally {
         clearTimeout(timer)
+        if (!bedItem(bot)) leftBed.set(bot, bed.position.clone())
       }
     }
   }

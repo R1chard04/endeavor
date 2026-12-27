@@ -32,6 +32,16 @@ function saveState (state) {
   writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n')
 }
 
+/** What we know about the End: { sightings, stronghold, portal, empty, bed, open, slain } (see src/end/). */
+export const endState = () => loadState().end ?? {}
+
+/** Remember something about the End, on top of what we know already. */
+export function noteEnd (more) {
+  const state = loadState()
+  state.end = { ...state.end, ...more }
+  saveState(state)
+}
+
 /** Remember the portal at `pos` in the dimension we're in. */
 export function rememberPortal (bot, pos) {
   const state = loadState()

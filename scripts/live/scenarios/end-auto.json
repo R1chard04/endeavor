@@ -1,0 +1,88 @@
+{
+  "world": "normal",
+  "datapack": true,
+  "about": "Stage 7 from start to finish: with the End kit, !auto makes the eyes of ender, finds the stronghold 200 blocks off, opens the portal, destroys the crystals, kills the dragon and goes home. Needs a world whose dragon is alive",
+  "steps": [
+    {
+      "console": "difficulty easy"
+    },
+    {
+      "console": "gamerule keep_inventory true"
+    },
+    {
+      "console": "time set 1000"
+    },
+    {
+      "console": "gamemode spectator Tester"
+    },
+    {
+      "console": "clear Endeavor"
+    },
+    {
+      "console": "execute in minecraft:overworld run tp Tester 60 100 2100"
+    },
+    {
+      "wait": 6
+    },
+    {
+      "console": "execute in minecraft:overworld run spreadplayers 60 2100 0 8 false Endeavor"
+    },
+    {
+      "console": "reload"
+    },
+    {
+      "wait": 5
+    },
+    {
+      "check": "the kit function ran",
+      "console": "function endeavor:end_kit",
+      "expect": "Running function endeavor:end_kit|Executed"
+    },
+    {
+      "wait": 3
+    },
+    {
+      "markLog": true
+    },
+    {
+      "chat": "!auto"
+    },
+    {
+      "trace": 1500,
+      "every": 20,
+      "follow": true,
+      "untilLog": "I beat the game"
+    },
+    {
+      "check": "made the eyes of ender itself",
+      "inLog": "now holding: .*1[2-4] Eye of Ender"
+    },
+    {
+      "check": "opened the portal",
+      "inLog": "The End portal is open"
+    },
+    {
+      "check": "respawns there",
+      "inLog": "Set my respawn point by the End portal"
+    },
+    {
+      "check": "destroyed the crystals",
+      "inLog": "All the crystals are gone"
+    },
+    {
+      "check": "killed the dragon",
+      "inLog": "I killed the ender dragon"
+    },
+    {
+      "check": "went home",
+      "inLog": "I beat the game"
+    },
+    {
+      "check": "never died",
+      "notInLog": "I died"
+    },
+    {
+      "chat": "!auto off"
+    }
+  ]
+}

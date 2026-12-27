@@ -25,7 +25,9 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
 import { countItem } from '../skills/inventory.js'
 import { pickUpDrops, dropsNear } from '../skills/drops.js'
-import { attack, equipWeapon, holdingShield, reachTo } from '../skills/combat.js'
+import { attack, holdingShield, reachTo } from '../skills/combat.js'
+import { equipWeapon, swingWait } from '../skills/weapons.js'
+import { hasShield } from '../skills/equipment.js'
 import { isThreat, handle, release, isDying, isGone } from '../skills/mobs.js'
 import { approach } from '../skills/collect.js'
 import { scoutFor } from './scout.js'
@@ -71,10 +73,16 @@ const THREAT_NEAR = 16
 const SKIP_MS = 60_000 // one we couldn't get at: leave it this long
 const STRAY_BOAT_RANGE = 32
 const TRAPPED_REACH = 2 // an enderman in a boat can hit us about this far from it
+const CLEAR_OF_BOAT = 4 // well out of its reach, to eat and heal
+const CLEAR_MS = 3000
+const WALK_TO_BOAT_MS = 15_000
+const MAX_MOVES = 2 // times to look for a better place to stand, in one fight
+const TOO_HURT = 10 // health: don't trade blows with one in a boat any more
 // From an enderman in a boat, stand this far from the boat (along the
 // furthest-apart axis): its reach from the boat is about 1.8 blocks, ours 3.
 export const STANDOFF_MIN = 2.2
 export const STANDOFF_MAX = 2.7
+const STEP_IN = 0.4 // (or this much further, and a step closer)
 const REACH = 2.9 // our eyes to the nearest bit of it...
 const SERVER_REACH = 3 // ...and as far as the server lets us hit
 const SWING_EVERY_MS = 650
@@ -119,7 +127,14 @@ export async function getEnderPearls (bot, count, { signal, log = () => {}, say 
       await sleep(100, signal) // (never round and round without a pause)
       continue
     }
-    if (!isThreat(bot, enderman)) await healFirst(bot, { signal, log })
+    // Nothing to stop its hits with: calm ones are best left calm.
+    if (!hasShield(bot) && !bot.inventory.items().some(isBoatItem) && !isThreat(bot, enderman) && !strayBoat(bot)) {
+      throw new Error('I have no shield and no boat: too dangerous to go after endermen')
+    }
+    if (!isThreat(bot, enderman) || isTrapped(enderman)) {
+      if (isTrapped(enderman)) await getClear(bot, enderman.vehicle, { signal })
+      await healFirst(bot, { signal, log })
+    }
     const had = countItem(bot, 'ender_pearl')
     await hunt(bot, enderman, { signal, log })
     if (enderman.isValid) skip.set(enderman.id, Date.now() + SKIP_MS) // couldn't get at it: another one first
@@ -144,17 +159,42 @@ export async function healFirst (bot, { signal, log = () => {}, maxMs = HEAL_FIR
   const until = Date.now() + maxMs
   while (bot.health < FIT_TO_FIGHT && Date.now() < until) {
     signal?.throwIfAborted()
-    if (bot.nearestEntity((e) => e.isValid !== false && isThreat(bot, e) && e.position.distanceTo(bot.entity.position) < THREAT_NEAR)) return
+    if (bot.nearestEntity((e) => e.isValid !== false && isThreat(bot, e) && !trappedOutOfReach(bot, e) && e.position.distanceTo(bot.entity.position) < THREAT_NEAR)) return
     // (Health comes back fastest on a full stomach.)
     if (bot.food < 20 && bestFood(bot)) await eat(bot).catch(() => {})
     await sleep(250, signal)
   }
 }
 
+/** Is this an enderman stuck in a boat? */
+export const isTrapped = (entity) => entity?.name === 'enderman' && isBoat(entity.vehicle) && riding(entity)
+
 /** An enderman stuck in a boat, too far off to hit us: the pearl job deals with those. */
 export function trappedOutOfReach (bot, entity) {
-  return entity.name === 'enderman' && isBoat(entity.vehicle) && riding(entity) &&
-    axisDistance(bot.entity.position, entity.vehicle.position) > TRAPPED_REACH
+  return isTrapped(entity) && axisDistance(bot.entity.position, entity.vehicle.position) > TRAPPED_REACH
+}
+
+/**
+ * Get out of reach of an enderman stuck in a boat: it can't come after us.
+ * (Badly hurt, it walled itself in right beside one, and was hit five times
+ * more while it built.)
+ */
+export async function getClear (bot, boat, { signal } = {}) {
+  if (axisDistance(bot.entity.position, boat.position) > TRAPPED_REACH) return
+  const { x, y, z } = boat.position
+  await walk(bot, new goals.GoalInvert(new goals.GoalNear(x, y, z, CLEAR_OF_BOAT)), signal)
+}
+
+// A short walk: a few seconds at most, and it doesn't matter if it's cut short.
+async function walk (bot, goal, signal, maxMs = CLEAR_MS) {
+  const timer = setTimeout(() => bot.pathfinder.setGoal(null), maxMs)
+  try {
+    await bot.pathfinder.goto(goal)
+  } catch {
+    signal?.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -266,25 +306,36 @@ export async function hunt (bot, enderman, { signal, log = () => {} } = {}) {
     if (isBoat(enderman.vehicle) && riding(enderman)) {
       log('An enderman stuck in a boat: going for it')
       boat = enderman.vehicle
+      const spot = axisDistance(bot.entity.position, boat.position) > STANDOFF_MAX + STEP_IN && standoffSpot(bot, enderman, boat)
+      if (spot) await walk(bot, new goals.GoalBlock(Math.floor(spot.x), Math.floor(spot.y), Math.floor(spot.z)), signal, WALK_TO_BOAT_MS)
       await fightBoated(bot, enderman, boat, signal, log)
     } else if (!isThreat(bot, enderman) && bot.inventory.items().some(isBoatItem)) {
       const trap = await boatBeside(bot, enderman, { signal, log })
       boat = trap.boat
       if (trap.caught) {
         await fightBoated(bot, enderman, boat, signal, log)
-      } else if (enderman.isValid && !isThreat(bot, enderman) && bot.inventory.items().some(isBoatItem)) {
+      } else if (enderman.isValid && !isThreat(bot, enderman) && hasShield(bot) && bot.inventory.items().some(isBoatItem)) {
         boat = await boatTrap(bot, enderman, { signal, log }) ?? boat
       }
     }
-    if (!isGone(bot, enderman)) {
-      log('Fighting the enderman behind my shield')
+    if (!isGone(bot, enderman) && !fairFight(bot, enderman)) {
+      log(`Leaving the enderman be: ${isTrapped(enderman) ? "I can't get at it from a safe spot" : 'I have no shield'}`)
+    } else if (!isGone(bot, enderman)) {
+      log(hasShield(bot) ? 'Fighting the enderman behind my shield' : 'Fighting the enderman: it came at me, and I have no shield')
       await attack(bot, enderman, { signal, provoke: true, giveUpAfterMs: 30_000 })
     }
   } finally {
     release(bot, enderman)
   }
   if (isGone(bot, enderman)) await pickUpDrops(bot, enderman.position, { signal, radius: 6 })
-  if (boat?.isValid) await takeBoatBack(bot, boat, { signal })
+  if (boat?.isValid && !(isTrapped(enderman) && !isGone(bot, enderman))) await takeBoatBack(bot, boat, { signal })
+}
+
+// Worth going up to it and trading blows? Behind a shield, yes (one in a boat,
+// not when we're hurt). Without one, only if it's after us anyway.
+function fairFight (bot, enderman) {
+  if (isTrapped(enderman)) return hasShield(bot) && bot.health > TOO_HURT
+  return hasShield(bot) || isThreat(bot, enderman)
 }
 
 /**
@@ -570,18 +621,65 @@ export function standoff (bot, enderman, boat) {
   return 'hit'
 }
 
+/**
+ * Somewhere to stand and hit an enderman in a boat from: out of its reach,
+ * inside ours, with nothing in between, and not past the boat to get there.
+ * The nearest one's middle, or null.
+ */
+export function standoffSpot (bot, enderman, boat) {
+  const me = bot.entity.position
+  const it = seated(enderman, boat)
+  const around = Math.ceil(STANDOFF_MAX + STEP_IN)
+  let best = null
+  for (let dx = -around; dx <= around; dx++) {
+    for (let dz = -around; dz <= around; dz++) {
+      for (const dy of [0, 1, -1]) {
+        const cell = boat.position.floored().offset(dx, dy, dz)
+        const spot = cell.offset(0.5, 0, 0.5)
+        const apart = axisDistance(spot, boat.position)
+        if (apart < STANDOFF_MIN || apart > STANDOFF_MAX + STEP_IN || !standable(bot, cell)) continue
+        if (reachTo({ entity: { position: spot } }, it) > REACH + STEP_IN) continue
+        if (!openBetween(bot, spot.offset(0, EYE_HEIGHT, 0), boat.position.offset(0, 1, 0))) continue
+        if (passes(me, spot, boat.position)) continue
+        const cost = spot.distanceTo(me) + (apart > STANDOFF_MAX ? 1 : 0)
+        if (!best || cost < best.cost) best = { spot, cost }
+      }
+    }
+  }
+  return best?.spot ?? null
+}
+
+const dangerous = (block) => !block || /lava|fire|magma/.test(block.name)
+
+// Room to stand in a cell, on solid ground.
+function standable (bot, cell) {
+  const [ground, feet, head] = [-1, 0, 1].map((dy) => bot.blockAt(cell.offset(0, dy, 0)))
+  return ground?.boundingBox === 'block' && !dangerous(ground) && [feet, head].every((b) => !dangerous(b) && b.boundingBox === 'empty')
+}
+
+// Every point between two, a fifth of a block apart.
+function * between (from, to) {
+  const steps = Math.ceil(from.distanceTo(to) * 5)
+  for (let i = 1; i < steps; i++) yield from.plus(to.minus(from).scaled(i / steps))
+}
+
+const openBetween = (bot, from, to) => [...between(from, to)].every((p) => bot.blockAt(p.floored())?.boundingBox !== 'block')
+
+// Would we walk into the boat on the way there? (The pathfinder doesn't know it's there.)
+const passes = (from, to, boat) => [...between(from, to)].some((p) => axisDistance(p, boat) < BOAT_HALF + 0.3)
+
 // Hit it from just outside its reach until it's dead (or out of the boat).
 async function fightBoated (bot, enderman, boat, signal, log = () => {}) {
-  const shield = holdingShield(bot)
   let shieldUp = false
   const raise = (up) => {
-    if (!shield || up === shieldUp) return
+    if (up === shieldUp || (up && !holdingShield(bot))) return
     if (up) bot.activateItem(true)
     else bot.deactivateItem()
     shieldUp = up
   }
   const started = Date.now()
   let lastSwing = 0
+  let moves = 0
   let hits = 0
   let lastReport = started
   const health = () => enderman.metadata?.[bot.registry.entitiesByName.enderman.metadataKeys.indexOf('health')]
@@ -590,7 +688,23 @@ async function fightBoated (bot, enderman, boat, signal, log = () => {}) {
     while (enderman.isValid && boat.isValid !== false && enderman.vehicle === boat && Date.now() - started < BOATED_FIGHT_MS) {
       signal?.throwIfAborted()
       await bot.lookAt(boat.position.offset(0, enderman.height * LEGS, 0), true)
+      if (await equipWeapon(bot)) lastSwing = Date.now() // (what we had may just have worn out)
       let move = standoff(bot, enderman, boat)
+      // In its reach with our back to a wall: don't stand there taking its hits.
+      // (It did, for 10 seconds, and then the rest of its health went.)
+      if (move === 'back' && !safeStep(bot, -1) && axisDistance(bot.entity.position, boat.position) <= TRAPPED_REACH) {
+        const spot = moves++ < MAX_MOVES ? standoffSpot(bot, enderman, boat) : null
+        if (spot) {
+          log(`In reach of the enderman in the boat, with no room to step back: moving to ${at(spot)}`)
+          raise(false)
+          await walk(bot, new goals.GoalBlock(Math.floor(spot.x), Math.floor(spot.y), Math.floor(spot.z)), signal)
+          continue
+        }
+        if (!holdingShield(bot) || bot.health <= TOO_HURT) {
+          await getClear(bot, boat, { signal })
+          break
+        }
+      }
       // No room to step back (a drop, a wall), or in? Hit it from here, then, if
       // we can at all. It stood on a ledge like that for 40 seconds without a
       // single swing, and a centimetre too far off for as long.
@@ -599,7 +713,7 @@ async function fightBoated (bot, enderman, boat, signal, log = () => {}) {
       if (Date.now() - lastReport > 2000) { lastReport = Date.now(); log(`Boat fight: ${report(move)}`) }
       bot.setControlState('back', move === 'back' && safeStep(bot, -1))
       bot.setControlState('forward', move === 'in' && safeStep(bot, 1))
-      if (move === 'hit' && Date.now() - lastSwing >= SWING_EVERY_MS) {
+      if (move === 'hit' && Date.now() - lastSwing >= swingWait(bot, SWING_EVERY_MS)) {
         raise(false)
         bot.attack(enderman)
         hits++
@@ -624,12 +738,11 @@ function safeStep (bot, direction) {
   const yaw = bot.entity.yaw
   const step = new Vec3(-Math.sin(yaw), 0, -Math.cos(yaw)).scaled(direction * 0.8)
   const cell = bot.entity.position.plus(step).floored()
-  const bad = (b) => !b || /lava|fire|magma/.test(b.name)
-  const open = (b) => !bad(b) && b.boundingBox === 'empty'
+  const open = (b) => !dangerous(b) && b.boundingBox === 'empty'
   if (!open(bot.blockAt(cell))) return false
   const below = bot.blockAt(cell.offset(0, -1, 0))
   const ground = direction > 0 && open(below) ? bot.blockAt(cell.offset(0, -2, 0)) : below
-  return ground?.boundingBox === 'block' && !bad(ground)
+  return ground?.boundingBox === 'block' && !dangerous(ground)
 }
 
 // Break the boat (a sword hit does it) and pick it up.

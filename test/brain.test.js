@@ -69,3 +69,21 @@ test('a failing goal waits before retrying, and others go ahead meanwhile', asyn
   assert.ok(said.some((s) => s.includes("Couldn't flaky (no trees)")))
   assert.ok(brain.failures.get('flaky').retryAt > Date.now())
 })
+
+test('something more urgent for just a moment (items on the crafting grid seem gone) is no reason to drop a goal', { timeout: 15_000 }, async () => {
+  let checks = 0
+  let finished = false
+  const { brain, said } = brainWith([
+    { name: 'urgent', isDone: () => checks++ !== 1, run: async () => {} },
+    { name: 'craft', isDone: () => finished, run: async (signal) => { await sleep(4500, signal); finished = true } }
+  ])
+  await runFor(brain, 5000)
+  assert.ok(finished)
+  assert.ok(!said.some((t) => t.startsWith('Dropping')), said.join('; '))
+})
+
+test('a goal with a time limit of its own', async () => {
+  const { brain, said } = brainWith([{ name: 'slow', timeLimitMs: 50, isDone: () => false, run: (signal) => sleep(5000, signal) }])
+  await runFor(brain, 300)
+  assert.ok(said.some((t) => /Couldn't slow \(it was taking too long\)/.test(t)), said.join('; '))
+})

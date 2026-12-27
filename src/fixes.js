@@ -255,7 +255,9 @@ export function stepBack (bot) {
   const y = Math.round(p.y) - 1
   const solid = (x, z) => bot.blockAt(new Vec3(x, y, z))?.boundingBox === 'block'
   const [cx, cz] = [Math.floor(p.x), Math.floor(p.z)]
-  if (bot.blockAt(new Vec3(cx, y, cz))?.boundingBox !== 'empty') return null // (or not loaded)
+  const below = bot.blockAt(new Vec3(cx, y, cz))
+  if (below?.boundingBox !== 'empty') return null // (or not loaded)
+  if (below.name === 'end_portal') return null // (we step into that on purpose)
   let best = null
   for (const x of new Set([p.x - 0.3, p.x, p.x + 0.3].map(Math.floor))) {
     for (const z of new Set([p.z - 0.3, p.z, p.z + 0.3].map(Math.floor))) {

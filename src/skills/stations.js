@@ -126,6 +126,8 @@ export async function placeHere (bot, itemName, twoLong = false) {
           const dir = Math.abs(dx) >= Math.abs(dz) ? new Vec3(Math.sign(dx), 0, 0) : new Vec3(0, 0, Math.sign(dz))
           beyond = spot.plus(dir)
           if (!isFreeSpot(bot, beyond, clearPlants)) continue
+          // With something solid over it, a bed's "obstructed": no sleeping in it.
+          if ([spot, beyond].some((pos) => bot.blockAt(pos.offset(0, 1, 0))?.boundingBox === 'block')) continue
         }
 
         for (const pos of [spot, beyond].filter(Boolean)) {

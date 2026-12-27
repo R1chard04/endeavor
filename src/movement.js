@@ -3,6 +3,7 @@
 import pathfinderPkg from 'mineflayer-pathfinder'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { Vec3 } from 'vec3'
+import { breathCost } from './end/breath.js'
 
 const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
@@ -68,7 +69,7 @@ function startWith (bot, movements, blocks) {
 // had mined deep and carried only cobbled deepslate couldn't build at all.
 export const SCAFFOLDING = [
   'dirt', 'coarse_dirt', 'netherrack', 'cobbled_deepslate', 'andesite', 'diorite', 'granite',
-  'tuff', 'cobblestone', 'blackstone', 'sandstone', 'stone', 'deepslate'
+  'tuff', 'end_stone', 'cobblestone', 'blackstone', 'sandstone', 'stone', 'deepslate'
 ]
 
 /**
@@ -88,6 +89,7 @@ export function inSpawnerRange (bot, pos = bot.entity.position, margin = 0) {
 export function createMovements (bot) {
   const movements = new Movements(bot)
   movements.exclusionAreasPlace.push((block) => (block?.position && inSpawnerRange(bot, block.position) ? BUILD_BY_SPAWNER_COST : 0))
+  movements.exclusionAreasStep.push(breathCost(bot))
   movements.allowParkour = false // fewer falls into ravines
   // No sprinting either. With it the pathfinder sprint-jumps wherever its
   // physics guess says it'll land: in play it hopped about like it was trying
