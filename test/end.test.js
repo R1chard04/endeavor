@@ -11,7 +11,7 @@ import minecraftData from 'minecraft-data'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
-const { pillarRadius, perches, destroyCrystals } = await import('../src/end/crystals.js')
+const { pillarRadius, perches, climbTo, destroyCrystals } = await import('../src/end/crystals.js')
 const { inBreath, clouds, mustLeave, bearBreath, breathCost, GoalClearAir } = await import('../src/end/breath.js')
 const { placeToStand, placeToFight, placeToWait, fountain, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
 const { clutchFalls, groundBelow } = await import('../src/skills/clutch.js')
@@ -56,6 +56,47 @@ test('a wide pillar: from on top of it, 3 out, behind two blocks', () => {
 test('crystals are in the End, and none left is fine', async () => {
   await assert.rejects(destroyCrystals({ game: { dimension: 'overworld' } }), /in the End/)
   await destroyCrystals({ game: { dimension: 'the_end' }, entity: { position: new Vec3(3, 61, 0) }, entities: {} })
+})
+
+/** Up on a tower it had begun beside a thin pillar, with this many blocks left; it takes the tower's back on the way down. */
+async function climbFrom (y, blocks) {
+  const crystal = { position: new Vec3(30.5, 77, 0.5), isValid: true }
+  const land = island({ radius: 2, height: 76 })
+  const been = []
+  const bot = Object.assign(new EventEmitter(), {
+    registry,
+    game: { dimension: 'the_end' },
+    entity: { position: new Vec3(27.5, y, 0.5) },
+    entities: {},
+    health: 20,
+    food: 20,
+    inventory: { items: () => [{ name: 'cobblestone', count: blocks }], slots: {} },
+    // (The block it hides behind is there already.)
+    blockAt: (p) => (p.floored().equals(new Vec3(28, 76, 0)) ? { name: 'stone', boundingBox: 'block', position: p.floored() } : land(p)),
+    // Plenty of end stone about, down on the ground.
+    findBlocks: ({ count }) => (bot.entity.position.y > 62 ? [] : Array.from({ length: count }, (_, i) => new Vec3(20 - i % 5, 60, i))),
+    collectBlock: { collect: async (found) => { been.push('digs'); blocks += found.length } },
+    equip: async () => {},
+    lookAt: async () => {},
+    attack: () => { crystal.isValid = false },
+    pathfinder: {
+      setGoal () {},
+      goto: async (goal) => {
+        been.push(goal.y)
+        blocks += Math.round(bot.entity.position.y - goal.y)
+        bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5)
+      }
+    }
+  })
+  await climbTo(bot, crystal)
+  assert.equal(crystal.isValid, false)
+  return been
+}
+
+test('partway up its tower with too few blocks: down, taking the tower with it, and up again (one short, it stood there for ever)', async () => {
+  assert.deepEqual(await climbFrom(68, 40), [75, 61], 'enough: on up, and then down')
+  assert.deepEqual(await climbFrom(68, 11), [75, 61], 'enough to finish, with nothing much to spare')
+  assert.deepEqual(await climbFrom(68, 10), [61, 'digs', 61, 75, 61], 'too few: down for more, and up again')
 })
 
 test("the dragon's breath: a cloud as wide as it says it is", () => {

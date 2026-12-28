@@ -38,6 +38,7 @@ const CLIMB_TRIES = 5
 const LAST_BIT_MS = 6000
 const THIN = 2 // a pillar this far out from its middle block: in reach from beside it
 const BLOCKS_TO_SPARE = 8
+const TO_FINISH = 4 // (once partway up: two for the wall, and two more)
 const FIT_TO_CLIMB = 18
 const HURT = 10 // health
 const FIT_TO_SHOOT = 15
@@ -168,15 +169,23 @@ export async function climbTo (bot, crystal, { signal, log = () => {} } = {}) {
   const me = bot.entity.position
   const all = perches(bot, crystal).sort((a, b) => across(a.base, me) - across(b.base, me))
   // (Partway up our tower already, after a fight or a meal: carry on from here.)
-  const onTower = all.find((p) => across(p.base.offset(0.5, 0, 0.5), me) < 1.5 && me.y > p.base.y + 1)
+  let onTower = all.find((p) => across(p.base.offset(0.5, 0, 0.5), me) < 1.5 && me.y > p.base.y + 1)
   const perch = onTower ?? all[0]
   if (!perch) throw new Error("there's no way up")
   log(`Climbing to the crystal at ${at(crystal.position)}, ${whereTo(me, crystal.position)}`)
   // A fall from up there costs nearly all our health: go up with all of it.
   await heal(bot, FIT_TO_CLIMB, signal)
-  const need = Math.max(0, perch.beside.y - (onTower ? Math.floor(me.y) : perch.base.y)) + BLOCKS_TO_SPARE
-  if (coverBlocks(bot) < need && !onTower) await stockUpBlocks(bot, need + BLOCKS_TO_SPARE, { signal, log })
-  if (coverBlocks(bot) < need) throw new Error(`I have too few blocks to build up there (${coverBlocks(bot)} of ${need})`)
+  const toBuild = (from) => Math.max(0, perch.beside.y - from)
+  const need = toBuild(perch.base.y) + BLOCKS_TO_SPARE
+  // Short of blocks, and up on a tower (this one, or one by another pillar):
+  // down first. That gives us the tower's blocks back, and there's nothing to
+  // dig up there. (One block short, it stood on its tower saying so for ever.)
+  if (coverBlocks(bot) < (onTower ? toBuild(Math.floor(me.y)) + TO_FINISH : need)) {
+    onTower = null
+    await go(bot, new goals.GoalNear(perch.base.x, perch.base.y, perch.base.z, 2), signal, CLIMB_MS)
+    if (coverBlocks(bot) < need) await stockUpBlocks(bot, need + BLOCKS_TO_SPARE, { signal, log })
+  }
+  if (!onTower && coverBlocks(bot) < need) throw new Error(`I have too few blocks to build up there (${coverBlocks(bot)} of ${need})`)
   if (!onTower) await go(bot, new goals.GoalNear(perch.base.x, perch.base.y, perch.base.z, 1), signal)
   try {
     // (Working out the way up can take too long. From further up it's shorter: carry on from there.)
