@@ -2,7 +2,7 @@
 // land. Water breaks any fall. (Not in the Nether, where it dries up.)
 
 import { Vec3 } from 'vec3'
-import { waterWorks } from './buckets.js'
+import { notePoured, waterWorks } from './buckets.js'
 import { sleep, at } from '../util.js'
 
 const FASTEST = 4.5 // blocks a tick
@@ -56,6 +56,7 @@ export function clutchFalls (bot, { log = () => {} } = {}) {
           // (Even on the tick we land: the server hasn't heard of that yet.)
           if (seen <= REACH_DOWN) {
             poured = true
+            notePoured(bot, entity.position.offset(0, -below, 0)) // (if we don't get it back below, a reflex does)
             bot.activateItem()
             log(`Fell ${(fallen + below).toFixed(0)} blocks: poured my water out under me at ${at(entity.position)}`)
             scoop(bot).catch(() => {})

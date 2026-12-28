@@ -25,6 +25,19 @@ export function touchesLava (bot, pos = bot.entity.position) {
   return false
 }
 
+const PORTAL_ABOVE = 4 // blocks: how far we fall, by our own reckoning, before we hear that we're elsewhere
+
+/**
+ * Dropping through an End portal? There's a pool of lava under it, but we
+ * never get there: the portal has taken us already, and we just haven't
+ * heard yet.
+ */
+export function throughEndPortal (bot) {
+  const feet = bot.entity.position.floored()
+  for (let up = 0; up <= PORTAL_ABOVE; up++) if (bot.blockAt(feet.offset(0, up, 0))?.name === 'end_portal') return true
+  return false
+}
+
 // How far up its block the lava comes: all the way with lava above it, less for each step it has flowed.
 function heightOf (block, above) {
   if (above?.name === 'lava') return 1

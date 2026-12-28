@@ -4,7 +4,7 @@
 import { countItem } from './inventory.js'
 import { goNear } from './stations.js'
 import { explore } from './explore.js'
-import { waitFor, sleep } from '../util.js'
+import { at, waitFor, sleep } from '../util.js'
 
 const MAX_EXPLORES = 6
 
@@ -13,9 +13,11 @@ const MAX_EXPLORES = 6
  * above it, so a bucket can reach it. Water under ice, under the ground, or
  * behind stone is no use (the bot used to walk to that and fail).
  * @param skip - positions (as strings) that didn't work before
+ * @param point - look around here, not around us
  */
-export function findStillWater (bot, maxDistance = 48, skip = new Set()) {
+export function findStillWater (bot, maxDistance = 48, skip = new Set(), point = bot.entity.position) {
   return bot.findBlock({
+    point,
     matching: bot.registry.blocksByName.water.id,
     maxDistance,
     // (The level comes back as a string.)
@@ -65,19 +67,59 @@ export function waterWorks (bot) {
   return bot.game?.dimension !== 'the_nether'
 }
 
-export function lavaNear (bot, distance) {
-  return Boolean(bot.findBlock({ matching: bot.registry.blocksByName.lava.id, maxDistance: distance }))
+export function lavaNear (bot, distance, point = bot.entity.position) {
+  return Boolean(bot.findBlock({ matching: bot.registry.blocksByName.lava.id, maxDistance: distance, point }))
 }
 
 export function hasWaterBucket (bot) {
   return countItem(bot, 'water_bucket') > 0
 }
 
+// Water we poured out and haven't got back: bot -> { dimension, spot, at, tries }.
+const poured = new WeakMap()
+const GET_BACK_AFTER_MS = 3000 // whoever poured it is still busy with it before that
+const GIVE_UP_AFTER_MS = 2 * 60_000
+const GET_BACK_WITHIN = 24 // blocks
+const GET_BACK_TRIES = 3
+const TO_SHOW_MS = 1000
+
+/** We're pouring our water out, at `spot`: remember that, to get it back. */
+export function notePoured (bot, spot = bot.entity.position) {
+  poured.set(bot, { dimension: bot.game?.dimension, spot: spot.floored(), at: Date.now(), tries: 0 })
+}
+
+/**
+ * The water we poured out and left behind (called away, or it wasn't there
+ * yet when we looked), if it's close and we can take it back now. Else null.
+ */
+export function waterLeft (bot) {
+  const left = poured.get(bot)
+  if (!left) return null
+  const age = Date.now() - left.at
+  if (age < GET_BACK_AFTER_MS) return null
+  if (hasWaterBucket(bot) || left.dimension !== bot.game?.dimension || age > GIVE_UP_AFTER_MS) {
+    poured.delete(bot) // got it, or it's a world away
+    return null
+  }
+  if (left.tries >= GET_BACK_TRIES || countItem(bot, 'bucket') === 0) return null
+  if (left.spot.distanceTo(bot.entity.position) > GET_BACK_WITHIN || lavaNear(bot, 3, left.spot)) return null // (it's holding the lava off)
+  return findStillWater(bot, 4, undefined, left.spot)
+}
+
+/** Go and get that water back. */
+export async function fetchWater (bot, { signal, log = () => {} } = {}) {
+  const water = waterLeft(bot)
+  if (!water) return false
+  poured.get(bot).tries++
+  log(`Getting my water back, from ${at(water.position)}`)
+  if (await fillFrom(bot, water, signal)) return true
+  log("Couldn't get my water back")
+  return false
+}
+
 /**
  * Pour water at our feet: puts out fire, and turns lava we're standing in
  * into obsidian or stone. Then scoop the water back up to keep the bucket.
- */
-/**
  * @param opts.done - stop waiting as soon as this is true (out of the lava);
  *   otherwise wait long enough for the fire to go out
  */
@@ -85,7 +127,9 @@ export async function douse (bot, { signal, done } = {}) {
   const full = bot.inventory.items().find((i) => i.name === 'water_bucket')
   if (!full || !waterWorks(bot)) return false
   await bot.equip(full, 'hand')
+  if (done?.()) return false // no need any more
   await bot.look(bot.entity.yaw, -Math.PI / 2, true) // straight down
+  notePoured(bot)
   bot.activateItem()
   // In lava every half second costs 4 health: don't wait about once we're out.
   if (done) await waitFor(bot, done, 1200)
@@ -94,9 +138,12 @@ export async function douse (bot, { signal, done } = {}) {
   // Leave the water while lava is close: it's what's keeping the lava off us.
   if (lavaNear(bot, 3)) return true
   // Scoop the water back up. It may have spread or we may have moved, so aim
-  // at the nearest still water rather than straight down.
+  // at the nearest still water rather than straight down. (Give it time to
+  // show: we hear of our own water a moment after we pour it, and looking at
+  // once, it found none and went off without it.)
+  let source = null
+  await waitFor(bot, () => Boolean(source = findStillWater(bot, 4)), TO_SHOW_MS, signal)
   const empty = bot.inventory.items().find((i) => i.name === 'bucket')
-  const source = findStillWater(bot, 4)
   if (empty && source) {
     await bot.equip(empty, 'hand')
     await bot.lookAt(source.position.offset(0.5, 0.9, 0.5), true)

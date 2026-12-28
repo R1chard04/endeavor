@@ -16,6 +16,7 @@
 //    85       get away from something hurting us that we can't reach
 //    80       fight back
 //    50       eat
+//    30       go and get the water back that we poured out
 //    20       throw away junk when the inventory is nearly full
 
 import pathfinderPkg from 'mineflayer-pathfinder'
@@ -30,7 +31,7 @@ import { nearDrop } from '../skills/footing.js'
 import { onTheWayTo } from '../skills/journey.js'
 import { keepAfloat, steerAgainstCurrents, holdAgainstCurrents, stopCurrentsWhenStuck, isSubmerged } from '../skills/swimming.js'
 import { eat, bestFood } from '../skills/eat.js'
-import { douse, hasWaterBucket, waterWorks } from '../skills/buckets.js'
+import { douse, fetchWater, hasWaterBucket, waterLeft, waterWorks } from '../skills/buckets.js'
 import { wearBestGear } from '../skills/equipment.js'
 import { takeCover, canTakeCover, coverBlocks } from '../skills/cover.js'
 import { clutchFalls } from '../skills/clutch.js'
@@ -42,7 +43,7 @@ import { needsTidying, tossJunk } from '../skills/inventory.js'
 import { sleep, at, whereTo } from '../util.js'
 import { SCAFFOLDING } from '../movement.js'
 import { Vec3 } from 'vec3'
-import { touchesLava, mightCome, lavaComes, wayOut, walkOut } from '../skills/lava.js'
+import { throughEndPortal, touchesLava, mightCome, lavaComes, wayOut, walkOut } from '../skills/lava.js'
 
 const { goals } = pathfinderPkg
 const CHECK_EVERY_MS = 500
@@ -71,6 +72,7 @@ const FAR_BELOW = 3.5 // blocks: it's 3 tall
 const LAVA_COMING_MS = 700 // after we saw lava flow our way
 const LAVA_CHECK_MS = 200
 const PILLAR = 3 // blocks up, over lava we can't walk away from
+const PORTAL_TAKES_MS = 1500 // at most, on a slow server
 const FIRE_RETRY_MS = 3000 // burning with nothing to put it out: don't keep interrupting the job
 
 // An enderman on the ground, and us up on a tower: it can't touch us there. (It
@@ -88,6 +90,7 @@ export class Reflexes {
     this.inFlight = null // { priority }
     this.lastTidyAt = 0
     this.fireTriedAt = 0
+    this.underPortalSince = null
     this.lavaMoved = false
     this.lavaCheckedAt = 0
     this.lavaComingAt = 0
@@ -175,10 +178,20 @@ export class Reflexes {
       .finally(() => { if (this.inFlight === flight) this.inFlight = null })
   }
 
+  // In lava? Not the pool under an End portal, on our way through: that takes
+  // us away in a moment. (It poured its water out in there, which by the time
+  // the server heard of it was in the End. There's no more water there.)
+  inLava () {
+    if (!touchesLava(this.bot)) this.underPortalSince = null
+    else if (!throughEndPortal(this.bot)) return true
+    else this.underPortalSince ??= Date.now()
+    return this.underPortalSince !== null && Date.now() - this.underPortalSince > PORTAL_TAKES_MS
+  }
+
   /** The most urgent thing to deal with right now, or null. */
   mostUrgent () {
     const bot = this.bot
-    if (touchesLava(bot)) return { name: 'escape lava', priority: 100, run: (s) => this.escapeLava(s) }
+    if (this.inLava()) return { name: 'escape lava', priority: 100, run: (s) => this.escapeLava(s) }
     if (Date.now() - this.lavaComingAt < LAVA_COMING_MS) return { name: 'get out of the way of lava', priority: 99, run: (s) => this.dodgeLava(s) }
     if (this.shouldPutOutFire()) return { name: 'put out fire', priority: 97, run: (s) => this.putOutFire(s) }
     // It takes 3 health a second, whatever we're doing. (Fighting an enderman
@@ -248,6 +261,9 @@ export class Reflexes {
 
     const hungry = bot.food <= HUNGRY || (bot.food < TOPPED_UP && bot.health < 20)
     if (hungry && bestFood(bot)) return { name: 'eat', priority: 50, run: () => eat(bot) }
+
+    // Water we poured out and had to leave: there may not be any more where we are (none in the End).
+    if (!bot.currentWindow && waterLeft(bot)) return { name: 'get my water back', priority: 30, run: (s) => fetchWater(bot, { signal: s, log: this.log }) }
 
     // Not over and over: there may be nowhere to throw it just here.
     const { busy } = this.tasks

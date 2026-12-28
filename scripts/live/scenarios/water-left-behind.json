@@ -1,0 +1,32 @@
+{
+  "world": "flat",
+  "about": "Put out a fire with its water, and called away (moved off) before it could take the water back: it goes back for it",
+  "steps": [
+    { "console": "difficulty peaceful" },
+    { "console": "gamerule keep_inventory true" },
+    { "console": "time set 1000" },
+    { "console": "gamerule advance_time false" },
+    { "console": "gamemode spectator Tester" },
+    { "console": "tp Tester 60.5 -50 60.5" },
+    { "console": "tp Endeavor 60.5 -60 60.5" },
+    { "wait": 5 },
+    { "console": "fill 40 -60 40 80 -56 80 minecraft:air" },
+    { "console": "clear Endeavor" },
+    { "console": "give Endeavor minecraft:iron_sword" },
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "give Endeavor minecraft:cooked_beef 32" },
+    { "console": "give Endeavor minecraft:cobblestone 64" },
+    { "console": "give Endeavor minecraft:water_bucket" },
+    { "wait": 3 },
+    { "markLog": true },
+    { "console": "execute at Endeavor run setblock ~ ~ ~ minecraft:fire" },
+    { "trace": 5, "every": 1, "untilLog": "On fire: pouring water" },
+    { "wait": 0.6 },
+    { "console": "tp Endeavor 70.5 -60 60.5" },
+    { "trace": 15, "every": 2, "untilLog": "Done: get my water back" },
+    { "wait": 1 },
+    { "check": "poured it out", "inLog": "pouring water" },
+    { "check": "has its water again", "console": "execute if items entity Endeavor container.* minecraft:water_bucket", "expect": "Test passed" },
+    { "check": "alive", "health": 10 }
+  ]
+}

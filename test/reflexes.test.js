@@ -362,3 +362,33 @@ test('hit by a magma cube on its way somewhere, it walks on (running from it cou
   stop.abort()
   await trip
 })
+
+// Its own reckoning of the fall runs ahead of the server: the portal has taken it already.
+const overPortal = () => (pos) => ({
+  position: pos, boundingBox: 'empty', getProperties: () => ({ level: 0 }),
+  name: pos.x === 0 && pos.z === 0 ? (pos.y === 62 ? 'end_portal' : pos.y === 60 ? 'lava' : 'air') : 'stone_bricks'
+})
+
+test("dropping through the End portal isn't falling into the lava under it (it poured its water out, in the End)", (t) => {
+  const bot = fakeBot({ items: ['water_bucket'] })
+  bot.blockAt = overPortal()
+  bot.entity.position = new Vec3(0.5, 60.3, 0.5)
+  const r = reflexes(bot)
+  assert.equal(r.mostUrgent(), null)
+  r.lastHurtAt = Date.now()
+  assert.equal(r.mostUrgent(), null, 'not even if it singes us')
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 2000 })
+  assert.equal(r.mostUrgent()?.name, 'escape lava', 'still in it after two seconds, though: out')
+  bot.entity.position = new Vec3(0.5, 64, 0.5)
+  assert.equal(r.mostUrgent(), null)
+  bot.entity.position = new Vec3(0.5, 60.3, 0.5)
+  assert.equal(r.mostUrgent(), null, 'starts counting afresh the next time')
+})
+
+test('lava with no portal over it is lava', () => {
+  const bot = fakeBot({ items: ['water_bucket'] })
+  const at = overPortal()
+  bot.blockAt = (pos) => { const b = at(pos); return b.name === 'end_portal' ? { ...b, name: 'air' } : b }
+  bot.entity.position = new Vec3(0.5, 60.3, 0.5)
+  assert.equal(reflexes(bot).mostUrgent()?.name, 'escape lava')
+})
