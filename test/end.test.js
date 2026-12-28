@@ -13,9 +13,10 @@ import { MC_VERSION } from '../src/config.js'
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
 const { pillarRadius, perches, destroyCrystals } = await import('../src/end/crystals.js')
 const { inBreath, clouds, mustLeave, bearBreath, breathCost, GoalClearAir } = await import('../src/end/breath.js')
-const { placeToStand, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
+const { placeToStand, placeToFight, fountain, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
 const { clutchFalls, groundBelow } = await import('../src/skills/clutch.js')
 const { keepEyesDown, meetsEyes, watch } = await import('../src/skills/gaze.js')
+const { across } = await import('../src/util.js')
 const { endState, noteEnd } = await import('../src/nether/travel.js')
 const registry = minecraftData(MC_VERSION)
 const keys = (name) => registry.entitiesByName[name].metadataKeys
@@ -101,11 +102,79 @@ test('hits the head if it is in reach, else the body, else nothing', () => {
   assert.equal(partInReach({ entity: { position: new Vec3(-12, 62, 0.5) } }, dragon), null)
 })
 
+// The way out as it is before the dragon's dead: a bowl of bedrock with a pillar 4 high in the middle.
+const podium = (p) => {
+  const { x, y, z } = p.floored()
+  const out = Math.hypot(x, z)
+  const name = x === 0 && z === 0 && y >= 57 && y <= 61 ? 'bedrock' : out < 2.5 ? (y === 57 ? 'bedrock' : y < 57 ? 'end_stone' : 'air')
+    : out < 3.5 && y === 58 ? 'bedrock' : y < 59 ? 'end_stone' : 'air'
+  return { name, position: p.floored(), boundingBox: name === 'air' ? 'empty' : 'block' }
+}
+const sittingBot = (x, z, y = 59) => ({ game: { dimension: 'the_end' }, registry, blockAt: podium, entities: {}, entity: { position: new Vec3(x, y, z) } })
+
+test('fights from in the fountain, right under the dragon: the body is in reach from every spot, whichever way it turns', () => {
+  const all = fountain(sittingBot(12.5, 0.5))
+  const spots = all.filter((s) => !s.rim)
+  assert.equal(spots.length, 20)
+  assert.ok(spots.every((s) => s.y === 58))
+  assert.ok(all.length > 20 && all.filter((s) => s.rim).every((s) => s.y === 59), 'and the rim, one up')
+  for (const yaw of [0, 1, 2, 3, 4, 5, 6]) {
+    const dragon = Object.assign(dragonAt(yaw, PHASE.looking), { position: new Vec3(0.5, 62, 0.5) })
+    for (const s of spots) {
+      const bot = sittingBot(s.x, s.z, s.y)
+      assert.equal(partInReach(bot, dragon)?.name, 'body', `from ${s}, facing ${yaw}`)
+    }
+    const spot = placeToFight(sittingBot(-9.5, 2.5), dragon)
+    assert.ok(spots.some((s) => s.equals(spot)) || across(spot, new Vec3(0.5, 0, 0.5)) < 5)
+  }
+  assert.deepEqual(fountain({ ...sittingBot(12.5, 0.5), blockAt: () => null }), [], 'nothing to see: no fountain')
+})
+
+test('when it sits a bit higher it is out of reach from the bowl: fights from the rim (it stood in there for 15 seconds without a hit)', () => {
+  for (const height of [61.1, 61.6, 62, 62.4, 62.7, 62.95]) {
+    for (const yaw of [0, 1, 2, 3, 4, 5, 6]) {
+      const dragon = Object.assign(dragonAt(yaw, PHASE.looking), { position: new Vec3(0.2, height, 0.9) })
+      const from = fountain(sittingBot(12.5, 0.5)).find((s) => !s.rim && s.x === 1.5 && s.z === 1.5)
+      const spot = placeToFight(sittingBot(from.x, from.z, from.y), dragon)
+      assert.equal(partInReach(sittingBot(spot.x, spot.z, spot.y), dragon)?.name, 'body', `at ${height}, facing ${yaw}: ${spot}`)
+      if (height > 62.7) assert.equal(spot.rim, true)
+      if (height < 62) assert.equal(spot.rim, false)
+    }
+  }
+})
+
+test('goes in past its flank, not under its face, and stays put once in', () => {
+  const dragon = Object.assign(dragonAt(0, PHASE.looking), { position: new Vec3(0.5, 62, 0.5) })
+  const face = facing(dragon)
+  const ahead = placeToFight(sittingBot(0.5 + face.x * 12, 0.5 + face.z * 12), dragon)
+  assert.ok(Math.abs(across(ahead, new Vec3(0.5, 0, 0.5)) - 4.5) < 0.1, `round to its side first: ${ahead}`)
+  const beside = placeToFight(sittingBot(0.5 + face.z * 12, 0.5 + face.x * 12), dragon)
+  assert.ok(across(beside, new Vec3(0.5, 0, 0.5)) < 2.6, `straight in: ${beside}`)
+  assert.deepEqual(placeToFight(sittingBot(beside.x + 0.2, beside.z, 58), dragon), beside)
+})
+
+test("with its breath in the fountain: goes round to its flank, and nowhere if that's in it too", () => {
+  const dragon = Object.assign(dragonAt(0, PHASE.looking), { position: new Vec3(0.5, 62, 0.5) })
+  const face = facing(dragon)
+  const bot = sittingBot(0.5 - face.x * 9, 0.5 - face.z * 9)
+  const some = { position: new Vec3(0.5 + face.x * 3, 59, 0.5 + face.z * 3), radius: 2 }
+  const clean = placeToFight(bot, dragon, [some])
+  assert.ok(across(clean, new Vec3(0.5, 0, 0.5)) < 2.6 && !inBreath(bot, clean, [some]), `a clean spot in there: ${clean}`)
+  const cloud = { position: new Vec3(0.5 + face.x * 2, 59, 0.5 + face.z * 2), radius: 4.8 }
+  const spot = placeToFight(bot, dragon, [cloud])
+  assert.ok(across(spot, new Vec3(0.5, 0, 0.5)) > 4, `outside: ${spot}`)
+  assert.equal(inBreath(bot, spot, [cloud]), false)
+  assert.equal(placeToFight(bot, dragon, [{ position: new Vec3(0.5, 59, 0.5), radius: 9 }]), null)
+})
+
 test('waits while it flies, hits it while it sits, and knows when it is dead', { timeout: 20_000 }, async () => {
   const bot = new EventEmitter()
   const dragon = dragonAt(0, PHASE.circling)
   const set = (values) => Object.assign(dragon, { metadata: meta('ender_dragon', values) })
   const hits = []
+  const said = []
+  const steppedOut = []
+  const calledAway = new AbortController()
   const sword = { name: 'iron_sword', count: 1 }
   Object.assign(bot, {
     registry,
@@ -121,17 +190,32 @@ test('waits while it flies, hits it while it sits, and knows when it is dead', {
     lookAt: async () => {},
     activateItem () {},
     deactivateItem () {},
-    pathfinder: { setGoal: (goal) => { if (goal) bot.entity.position = new Vec3(goal.x, 61, goal.z) } },
+    pathfinder: {
+      setGoal: (goal) => { if (goal) bot.entity.position = new Vec3(goal.x, 61, goal.z) },
+      goto: async () => {
+        steppedOut.push({ said: [...said], slain: endState().slain })
+        if (steppedOut.length === 2) calledAway.abort()
+        calledAway.signal.throwIfAborted()
+      }
+    },
     findBlock: () => null,
+    blockAt: podium,
     attack: (part) => { hits.push(part.id); if (hits.length === 3) set({ phase: PHASE.dying, health: 0 }) }
   })
-  const fight = slayDragon(bot)
+  noteEnd({ slain: false })
+  const fight = slayDragon(bot, { say: (line) => said.push(line) })
   await new Promise((resolve) => setTimeout(resolve, 700))
   assert.deepEqual(hits, [], 'out of reach in the air')
   set({ phase: PHASE.looking, health: 200 })
   await fight
   assert.equal(hits.length, 3)
   assert.equal(endState().slain, true)
+  // Once that's noted the job counts as done, and it gets called off: it never said so, and stayed in the fountain.
+  assert.deepEqual(steppedOut, [{ said: ['I killed the ender dragon!'], slain: false }], 'says so and steps out, and only then notes it')
+  noteEnd({ slain: false })
+  await assert.rejects(slayDragon(bot, { signal: calledAway.signal }))
+  assert.equal(endState().slain, true, 'called away on the way out: it knows all the same')
+  noteEnd({ slain: false })
 })
 
 // Falls from `height` at the game's speed. The server has us where we were a tick ago.
@@ -209,16 +293,23 @@ test('watching the dragon come down, it does not stare at an enderman behind it'
 
 test('its head, 6.5 blocks out, hurts whoever is by it: keeps clear (walled in to heal there, it died)', async () => {
   const dragon = dragonAt(0, PHASE.looking)
-  const bot = { registry, game: { dimension: 'the_end' }, entity: { position: new Vec3(1.5, 62, 8.5) }, entities: { 50: dragon } }
+  const bot = { registry, game: { dimension: 'the_end' }, entity: { position: new Vec3(1.5, 62, 8.5) }, entities: { 50: dragon }, blockAt: podium }
   bot.pathfinder = { setGoal () {}, goto: async (goal) => { bot.went = goal } }
   assert.equal(headNear(bot), dragon)
   await clearOfHead(bot, dragon)
   assert.ok(Math.hypot(bot.went.x - 0.5, bot.went.z - 0.5) > 10, 'further out')
+  assert.ok(bot.went.z < 0.5, 'and round to its side: straight out is where its breath comes down')
   bot.entity.position = new Vec3(0.5, 62, 5.5)
   await clearOfHead(bot, dragon)
   assert.ok(bot.went.z < 1, 'in close: round behind it')
   bot.entity.position = new Vec3(-6, 62, 0.5)
   assert.equal(headNear(bot), null, 'at its side')
+  bot.entity.position = new Vec3(0.5, 62, 13)
+  assert.equal(headNear(bot), null, 'well off in front of it')
+  dragon.metadata = meta('ender_dragon', { phase: PHASE.roaring, health: 200 })
+  assert.equal(headNear(bot), dragon, "but not when it's about to breathe there")
+  bot.entity.position = new Vec3(0.5, 58, -1.5)
+  assert.equal(headNear(bot), null, 'in under it: fine')
   bot.entity.position = new Vec3(1.5, 62, 8.5)
   dragon.metadata = meta('ender_dragon', { phase: PHASE.circling, health: 200 })
   assert.equal(headNear(bot), null, 'up in the air')

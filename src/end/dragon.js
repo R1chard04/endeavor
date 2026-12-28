@@ -6,8 +6,14 @@
 // takes four landings. A sword does its full damage to the head, and about a
 // third to the rest. But near the head is no place to be: touching it costs 10
 // health, and it breathes that way too, a cloud 5 blocks wide for 10 seconds.
-// So we go round to its flank, toward the tail, and hit the body from there:
-// that's 20 hits with an iron sword, and it sits there long enough for them.
+// So we hit the body, which takes 20 hits with an iron sword, and it sits
+// there long enough for them.
+//
+// The place to do that from is right under it, in the fountain (the bowl of
+// the portal). The body is in reach from in there (or from its rim, when it
+// sits a bit higher), whichever way it turns; its head and neck are over ours;
+// and it breathes out past the rim. With old breath lying in there, go round
+// to its flank, toward the tail.
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'
@@ -33,12 +39,17 @@ const HEAD_OUT = 6.5 // blocks in front of its middle
 const HEAD_DOWN = 0 // (its head hangs about level with its feet as it sits)
 const HEAD_HALF = 0.5
 const HEAD_HURTS = 3 // blocks from the middle of its head, a bit more than it does
+const BREATH_OUT = 9 // blocks in front of its middle: where its breath comes down...
+const BREATH_WIDE = 6 // ...and how near that is too near
 const CLEAR_MS = 4000
 const BODY_HALF = 2.5 // the body is a box 5 blocks across and 3 high
 const BODY_HEIGHT = 3
 const STAND_OFF = 4.5 // blocks from the middle of the portal: right by its body
 const WAIT_OFF = 12 // coming down, it hits hard whatever's near where it lands
 const SIDE = 130 * Math.PI / 180 // how far round from its face to stand
+const TO_BE_SURE = 0.2 // we never stand quite where we mean to
+const RIM_COST = 8 // blocks of walking
+const IN_FRONT = 60 * Math.PI / 180 // to either side of its face: its head and neck are there
 const NEAR = 20
 const GONE_MS = 10_000
 const OPENS_MS = 20_000
@@ -56,9 +67,9 @@ export const facing = (dragon) => new Vec3(Math.sin(dragon.yaw), 0, Math.cos(dra
 
 const headOf = (dragon) => dragon.position.plus(facing(dragon).scaled(HEAD_OUT)).offset(0, HEAD_DOWN, 0)
 
-// From our eyes to the nearest point of a box: `half` across each way, `height` up.
-function reachToBox (bot, bottom, half, height) {
-  const eye = bot.entity.position.offset(0, EYE_HEIGHT, 0)
+// From our eyes, standing at `feet`, to the nearest point of a box: `half` across each way, `height` up.
+function reachToBox (feet, bottom, half, height) {
+  const eye = feet.offset(0, EYE_HEIGHT, 0)
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n))
   return eye.distanceTo(new Vec3(clamp(eye.x, bottom.x - half, bottom.x + half), clamp(eye.y, bottom.y, bottom.y + height), clamp(eye.z, bottom.z - half, bottom.z + half)))
 }
@@ -70,18 +81,26 @@ function reachToBox (bot, bottom, half, height) {
  */
 export function partInReach (bot, dragon) {
   const head = headOf(dragon)
-  if (reachToBox(bot, head, HEAD_HALF, 1) <= REACH) return { id: dragon.id + 1, name: 'head', aim: head.offset(0, 0.5, 0) }
-  if (reachToBox(bot, dragon.position, BODY_HALF, BODY_HEIGHT) <= REACH) return { id: dragon.id + 3, name: 'body', aim: dragon.position.offset(0, 0.5, 0) }
+  if (reachToBox(bot.entity.position, head, HEAD_HALF, 1) <= REACH) return { id: dragon.id + 1, name: 'head', aim: head.offset(0, 0.5, 0) }
+  if (reachToBox(bot.entity.position, dragon.position, BODY_HALF, BODY_HEIGHT) <= REACH) return { id: dragon.id + 3, name: 'body', aim: dragon.position.offset(0, 0.5, 0) }
   return null
 }
 
 // While we're fighting it, slayDragon keeps us clear of its head.
 const atIt = new WeakSet()
 
+// Is a breath about to come down on us? It roars first, for two seconds, and
+// then it lands 9 blocks out in front of it, 5 blocks wide.
+function aboutToBreatheOn (bot, dragon) {
+  const lands = dragon.position.plus(facing(dragon).scaled(BREATH_OUT))
+  return phaseOf(bot, dragon) === PHASE.roaring && across(lands, bot.entity.position) < BREATH_WIDE && Math.abs(lands.y - bot.entity.position.y) < WAIT_OFF
+}
+
 /**
- * The dragon, if its head is right by us. Sitting there it turns to whoever's
- * near, and its head, 6.5 blocks out, takes 3 health twice a second. (The bot
- * had walled itself in to heal 8 blocks from it: dead in 3 seconds.)
+ * The dragon, if its head is right by us, or it's about to breathe on us.
+ * Sitting there it turns to whoever's near, and its head, 6.5 blocks out,
+ * takes 3 health twice a second. (The bot had walled itself in to heal 8
+ * blocks from it: dead in 3 seconds.)
  */
 export function headNear (bot) {
   if (bot.game?.dimension !== 'the_end' || atIt.has(bot)) return null
@@ -89,14 +108,18 @@ export function headNear (bot) {
   const phase = phaseOf(bot, dragon)
   if (!dragon || !(SITTING.has(phase) || phase === PHASE.landing)) return null
   const head = headOf(dragon)
-  return across(head, bot.entity.position) < HEAD_HURTS && Math.abs(head.y - bot.entity.position.y) < HEAD_HURTS + 1 ? dragon : null
+  const near = across(head, bot.entity.position) < HEAD_HURTS && Math.abs(head.y - bot.entity.position.y) < HEAD_HURTS + 1
+  return near || aboutToBreatheOn(bot, dragon) ? dragon : null
 }
 
-/** Get away from its head: out of its reach, or if we're in close, round to its side. */
+/**
+ * Get away from its head: in close, under it; further out, round to its side.
+ * (Straight out from it is where its breath comes down: it ran there from a
+ * fight with an enderman, and was dead in two seconds.)
+ */
 export async function clearOfHead (bot, dragon, { signal } = {}) {
-  const middle = new Vec3(dragon.position.x, bot.entity.position.y, dragon.position.z)
-  const out = bot.entity.position.minus(middle)
-  const spot = across(bot.entity.position, middle) < HEAD_OUT ? placeToStand(bot, dragon) : middle.plus(out.scaled(WAIT_OFF / Math.hypot(out.x, out.z)))
+  const inClose = across(bot.entity.position, dragon.position) < HEAD_OUT && phaseOf(bot, dragon) !== PHASE.landing
+  const spot = inClose ? placeToFight(bot, dragon) ?? placeToStand(bot, dragon) : placeToStand(bot, dragon, WAIT_OFF)
   const timer = setTimeout(() => bot.pathfinder.setGoal(null), CLEAR_MS)
   try {
     await bot.pathfinder.goto(new goals.GoalNearXZ(spot.x, spot.z, 1))
@@ -107,8 +130,8 @@ export async function clearOfHead (bot, dragon, { signal } = {}) {
   }
 }
 
-/** Where to stand while it sits there: by its body, well round from its face, on the side we're on. */
-export function placeToStand (bot, dragon) {
+/** Where to stand while it sits there: by its body (or `out` blocks from it), well round from its face, on the side we're on. */
+export function placeToStand (bot, dragon, out = STAND_OFF) {
   const middle = new Vec3(0.5, dragon.position.y, 0.5)
   const face = facing(dragon)
   const faceAngle = Math.atan2(face.z, face.x)
@@ -116,7 +139,65 @@ export function placeToStand (bot, dragon) {
   let off = Math.atan2(Math.sin(mine - faceAngle), Math.cos(mine - faceAngle))
   if (Math.abs(off) < SIDE) off = (off < 0 ? -1 : 1) * SIDE
   const angle = faceAngle + off
-  return new Vec3(middle.x + Math.cos(angle) * STAND_OFF, bot.entity.position.y, middle.z + Math.sin(angle) * STAND_OFF)
+  return new Vec3(middle.x + Math.cos(angle) * out, bot.entity.position.y, middle.z + Math.sin(angle) * out)
+}
+
+// The bowl of the portal goes this far out from its middle, its rim this far, and the pillar in it is this high.
+const BOWL = 2.5
+const RIM = 3.5
+const PILLAR = 4
+const LOOK_FOR_PILLAR = 24 // blocks above and below us
+
+/**
+ * The spots to stand in the fountain it sits on, and on its rim (`rim`): the
+ * middles of the blocks. None if there's no telling where it is.
+ */
+export function fountain (bot) {
+  const from = Math.floor(bot.entity.position.y)
+  let top = null
+  for (let y = from + LOOK_FOR_PILLAR; top === null && y > from - LOOK_FOR_PILLAR; y--) {
+    if (bot.blockAt(new Vec3(0, y, 0))?.name === 'bedrock') top = y
+  }
+  if (top === null) return []
+  const spots = []
+  for (let x = -3; x <= 3; x++) {
+    for (let z = -3; z <= 3; z++) {
+      const out = Math.hypot(x, z)
+      if (out === 0 || out >= RIM) continue
+      const rim = out >= BOWL
+      const y = top - PILLAR + (rim ? 2 : 1)
+      const [floor, feet, head] = [-1, 0, 1].map((dy) => bot.blockAt(new Vec3(x, y + dy, z)))
+      if (floor?.boundingBox === 'block' && feet?.boundingBox === 'empty' && head?.boundingBox === 'empty') spots.push(Object.assign(new Vec3(x + 0.5, y, z + 0.5), { rim }))
+    }
+  }
+  return spots
+}
+
+// How far round from its face a spot is (0: right in front of it).
+function roundFrom (dragon, spot) {
+  const face = facing(dragon)
+  const off = Math.atan2(spot.z - 0.5, spot.x - 0.5) - Math.atan2(face.z, face.x)
+  return Math.abs(Math.atan2(Math.sin(off), Math.cos(off)))
+}
+
+/**
+ * Where to be while it sits there: in the fountain under it, on the side away
+ * from its face. It doesn't always sit equally low: when it's too high up to
+ * hit from in there, on the rim. In from the front would be past its head:
+ * round to its flank first. Null if there's nowhere to be, for breath.
+ */
+export function placeToFight (bot, dragon, near = clouds(bot)) {
+  const me = bot.entity.position
+  const flank = placeToStand(bot, dragon)
+  const clear = (spot) => !inBreath(bot, spot, near)
+  const inReach = (spot) => reachToBox(spot, dragon.position, BODY_HALF, BODY_HEIGHT) <= REACH - TO_BE_SURE
+  const spots = fountain(bot).filter((s) => inReach(s) && clear(s) && roundFrom(dragon, s) > IN_FRONT)
+  const here = spots.find((s) => across(s, me) < 0.8 && Math.abs(s.y - me.y) < 0.6)
+  if (here) return here // any of them will do, so stay
+  if (across(me, new Vec3(0.5, 0, 0.5)) > RIM + 0.5 && roundFrom(dragon, me) < IN_FRONT && clear(flank)) return flank
+  // (Down in the bowl if we can: when it turns to us, its neck passes over us there.)
+  const effort = (s) => across(s, me) + (s.rim ? RIM_COST : 0)
+  return spots.sort((a, b) => effort(a) - effort(b))[0] ?? (clear(flank) ? flank : null)
 }
 
 /** Kill the dragon. */
@@ -155,9 +236,15 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
       const phase = phaseOf(bot, dragon)
       if (dragon) lastSeen = Date.now()
       if (phase === PHASE.dying || healthOf(bot, dragon) <= 0 || (!dragon && exitOpen(bot))) {
-        noteEnd({ slain: true })
         raise(false)
         say('I killed the ender dragon!')
+        try {
+          // (The way home opens in the fountain 10 seconds from now. Not with us in it: we go when we're ready.)
+          if (across(bot.entity.position, new Vec3(0.5, 0, 0.5)) < STAND_OFF) await stepOut(bot, signal)
+        } finally {
+          // (Not before: with this noted the job counts as done, and we'd be called off halfway out.)
+          noteEnd({ slain: true })
+        }
         return
       }
       if (!dragon) {
@@ -177,8 +264,7 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
         log(`The dragon is ${Object.keys(PHASE).find((name) => PHASE[name] === phase)} at ${at(dragon.position)}, its health ${Math.round(healthOf(bot, dragon))} (I'm at ${at(bot.entity.position)}, health ${Math.round(bot.health)}, ${hits} hits)`)
       }
       if (sitting) {
-        const spot = placeToStand(bot, dragon)
-        walkTo(inBreath(bot, spot, clouds(bot)) ? null : spot)
+        walkTo(placeToFight(bot, dragon))
         const part = partInReach(bot, dragon)
         if (await equipWeapon(bot)) lastSwing = Date.now()
         if (part && Date.now() - lastSwing >= swingWait(bot, SWING_EVERY_MS)) {
@@ -213,6 +299,17 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
     atIt.delete(bot)
     raise(false)
     bot.pathfinder.setGoal(null)
+  }
+}
+
+async function stepOut (bot, signal) {
+  const timer = setTimeout(() => bot.pathfinder.setGoal(null), CLEAR_MS)
+  try {
+    await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNearXZ(0, 0, STAND_OFF)))
+  } catch {
+    signal?.throwIfAborted()
+  } finally {
+    clearTimeout(timer)
   }
 }
 
