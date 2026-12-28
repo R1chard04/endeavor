@@ -13,10 +13,10 @@ import { MC_VERSION } from '../src/config.js'
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
 const { pillarRadius, perches, destroyCrystals } = await import('../src/end/crystals.js')
 const { inBreath, clouds, mustLeave, bearBreath, breathCost, GoalClearAir } = await import('../src/end/breath.js')
-const { placeToStand, partInReach, facing, headNear, clearOfHead, slayDragon, PHASE } = await import('../src/end/dragon.js')
+const { placeToStand, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
 const { clutchFalls, groundBelow } = await import('../src/skills/clutch.js')
 const { keepEyesDown, meetsEyes, watch } = await import('../src/skills/gaze.js')
-const { endState } = await import('../src/nether/travel.js')
+const { endState, noteEnd } = await import('../src/nether/travel.js')
 const registry = minecraftData(MC_VERSION)
 const keys = (name) => registry.entitiesByName[name].metadataKeys
 const meta = (name, values) => { const m = []; for (const [k, v] of Object.entries(values)) m[keys(name).indexOf(k)] = v; return m }
@@ -244,4 +244,38 @@ test('teleported far down (into another dimension): that is no fall', () => {
   bot.entity.onGround = true
   bot.emit('physicsTick')
   assert.equal(used, 0)
+})
+
+test('out through the portal the dragon left: stops there and then, and says so once it is home', () => {
+  const watched = () => {
+    const bot = Object.assign(new EventEmitter(), { game: { dimension: 'the_end' }, said: [] })
+    bot._client = Object.assign(new EventEmitter(), { write: (name, { actionId }) => bot.said.push(`${name} ${actionId}`) })
+    bot.goTo = (dimension) => { bot.game.dimension = dimension; bot.emit('game') }
+    watchForWin(bot, { won: () => bot.said.push('stop'), home: () => bot.said.push('home') })
+    return bot
+  }
+  const first = watched()
+  first._client.emit('game_state_change', { reason: 'rain_level_change' })
+  assert.deepEqual(first.said, [], 'only when the game is won')
+  first._client.emit('game_state_change', { reason: 'win_game' })
+  assert.deepEqual(first.said, ['stop', 'client_command 0'], 'stops before it is anywhere to start something else')
+  first.goTo('overworld')
+  assert.deepEqual(first.said, ['stop', 'client_command 0', 'home'])
+
+  noteEnd({ slain: true })
+  const again = watched()
+  again.goTo('overworld')
+  assert.deepEqual(again.said, ['stop', 'home'], 'no credits the second time')
+
+  const dead = watched()
+  dead.emit('death')
+  dead.goTo('overworld')
+  assert.deepEqual(dead.said, [], "dying is no way to win")
+  dead.emit('death') // at home, some other time
+  for (const dimension of ['overworld', 'the_end', 'overworld']) dead.goTo(dimension)
+  assert.deepEqual(dead.said, ['stop', 'home'], 'but that was then')
+  noteEnd({ slain: false })
+  const alive = watched()
+  alive.goTo('overworld')
+  assert.deepEqual(alive.said, [], 'nor is leaving with the dragon alive')
 })

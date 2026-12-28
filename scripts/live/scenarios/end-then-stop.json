@@ -1,0 +1,28 @@
+{
+  "world": "flat",
+  "about": "The dragon is dead and it goes home through the portal: it has beaten the game, so it stops there, though it is playing on its own and has no water bucket",
+  "state": {"end":{"open":true,"slain":true}},
+  "steps": [
+    { "console": "difficulty peaceful" },
+    { "console": "gamerule keep_inventory true" },
+    { "console": "time set 1000" },
+    { "console": "gamemode spectator Tester" },
+    { "console": "execute in minecraft:the_end run tp Tester 40.5 80 0.5" },
+    { "console": "execute in minecraft:the_end run fill 36 70 -4 44 70 4 minecraft:bedrock" },
+    { "console": "execute in minecraft:the_end run fill 36 71 -4 44 75 4 minecraft:air" },
+    { "console": "execute in minecraft:the_end run tp Endeavor 37.5 71 0.5" },
+    { "wait": 5 },
+    { "console": "clear Endeavor" },
+    { "console": "give Endeavor minecraft:bucket" },
+    { "console": "give Endeavor minecraft:iron_pickaxe" },
+    { "console": "execute in minecraft:the_end run setblock 42 70 0 minecraft:end_portal" },
+    { "wait": 2 },
+    { "markLog": true },
+    { "chat": "!auto" },
+    { "trace": 40, "every": 2, "untilLog": "I beat the game" },
+    { "wait": 12 },
+    { "check": "beat the game", "inLog": "I beat the game" },
+    { "check": "started nothing else", "notInLog": "Next: (?!leave the End)" },
+    { "check": "just waits", "chat": "!status", "expect": "I'm waiting for commands" }
+  ]
+}

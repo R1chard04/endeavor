@@ -28,6 +28,7 @@ import { collect } from './skills/collect.js'
 import { obtain } from './skills/obtain.js'
 import { countItem, inventorySummary } from './skills/inventory.js'
 import { announceBreaks } from './skills/equipment.js'
+import { watchForWin } from './end/dragon.js'
 
 const { values: cli } = parseArgs({
   options: {
@@ -158,6 +159,15 @@ function connect () {
     }
     // After a chat job finishes, go back to playing if we were.
     const afterJob = () => { if (state.auto && !tasks.busy) playOnMyOwn() }
+
+    // The game's won: that's it. (A second later it was off to fill a bucket.)
+    watchForWin(bot, {
+      won: () => {
+        state.auto = false
+        tasks.stop()
+      },
+      home: () => say("I beat the game! That's me done. Type !auto if you'd like me to play on.")
+    })
 
     bot.on('chat', createCommandHandler(bot, { gather, tasks, brain, config, log, say, setAuto, afterJob, stayUp: () => bedtime.stayUpTonight() }))
     let died = false

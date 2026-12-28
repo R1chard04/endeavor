@@ -16,7 +16,7 @@ import { equipWeapon, swingWait } from '../skills/weapons.js'
 import { eat, bestFood } from '../skills/eat.js'
 import { watch } from '../skills/gaze.js'
 import { journeyTo } from '../skills/journey.js'
-import { noteEnd } from '../nether/travel.js'
+import { endState, noteEnd } from '../nether/travel.js'
 import { sleep, waitFor, at, across } from '../util.js'
 import { clouds, inBreath, leaveBreath } from './breath.js'
 import { MIDDLE } from './crystals.js'
@@ -42,6 +42,7 @@ const SIDE = 130 * Math.PI / 180 // how far round from its face to stand
 const NEAR = 20
 const GONE_MS = 10_000
 const OPENS_MS = 20_000
+const HOME_MS = 30_000
 const HEAL_BELOW = 14
 const NOTE_EVERY_MS = 5000
 
@@ -219,10 +220,36 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
 const exitOpen = (bot) => bot.findBlock({ matching: bot.registry.blocksByName.end_portal.id, maxDistance: 48 }) !== null
 
 /**
- * Home through the portal the dragon left: that's the end of the game (the
- * credits roll), and we wake up at our bed.
+ * Going out through the portal the dragon left is the end of the game: the
+ * credits roll, and we wake up at our bed. `won` is called as they start (so
+ * that nothing else does), and `home` once we're back.
  */
-export async function leaveEnd (bot, { signal, log = () => {}, say = log } = {}) {
+export function watchForWin (bot, { won = () => {}, home = () => {} }) {
+  let winning = false
+  let died = false
+  let was = bot.game.dimension
+  const win = () => { if (!winning) won(); winning = true }
+  bot._client.on('game_state_change', ({ reason }) => {
+    if (reason !== 4 && reason !== 'win_game') return
+    win()
+    bot._client.write('client_command', { actionId: 0 }) // (the game waits for us to have seen the credits)
+  })
+  bot.on('death', () => { died = true })
+  bot.on('game', () => {
+    const left = was === 'the_end' && bot.game.dimension !== 'the_end'
+    was = bot.game.dimension
+    // (The credits only roll the first time. After that it just takes us home.)
+    if (left && !died && (winning || endState().slain)) {
+      win()
+      home()
+    }
+    if (left) winning = false
+    died = false // (this is us back again)
+  })
+}
+
+/** Home, through the portal the dragon left. */
+export async function leaveEnd (bot, { signal, log = () => {} } = {}) {
   if (bot.game.dimension !== 'the_end') return
   const find = () => bot.findBlock({ matching: bot.registry.blocksByName.end_portal.id, maxDistance: 64 })?.position
   // (It opens once the dragon has finished dying, 10 seconds later.)
@@ -230,15 +257,10 @@ export async function leaveEnd (bot, { signal, log = () => {}, say = log } = {})
   const portal = find()
   if (!portal) throw new Error("The way out of the End isn't open")
   log(`Going home through the portal at ${at(portal)}`)
-  // (The game waits for us to have seen the credits.)
-  const credits = ({ reason }) => { if (reason === 4 || reason === 'win_game') bot._client.write('client_command', { actionId: 0 }) }
-  bot._client.on('game_state_change', credits)
   bot.pathfinder.setGoal(new goals.GoalBlock(portal.x, portal.y, portal.z))
   try {
-    if (!(await waitFor(bot, () => bot.game.dimension !== 'the_end', 30_000, signal))) throw new Error("The portal didn't take me home")
-    say('I beat the game!')
+    if (!(await waitFor(bot, () => bot.game.dimension !== 'the_end', HOME_MS, signal))) throw new Error("The portal didn't take me home")
   } finally {
-    bot._client.off('game_state_change', credits)
     bot.pathfinder.setGoal(null)
   }
 }
