@@ -4,6 +4,7 @@ import pathfinderPkg from 'mineflayer-pathfinder'
 import Move from 'mineflayer-pathfinder/lib/move.js'
 import { Vec3 } from 'vec3'
 import { breathCost } from './end/breath.js'
+import { junkWithinReach } from './skills/drops.js'
 
 const { Movements } = pathfinderPkg
 const SIDES = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
@@ -24,6 +25,7 @@ const LAVA_AT_OUR_FEET_COST = 12 // flowing over the floor right next to us: bru
 const LANDING_BESIDE_LAVA_COST = 25 // coming down off a ledge, we land a bit off, still moving
 const RISKY_WORK_COST = 60 // digging or building where that may well kill us: only if there's no other way at all
 const FLOATING_FLOOR_COST = 10
+const JUNK_COST = 6 // a step where we'd pick our own junk back up: go round it, if that isn't far
 const LAVA_SEA_TOP = 34 // the Nether: this low there's lava about everywhere (the sea's surface is at 31)
 const LOW_COST = 2
 const LAVA_SEEN_MS = 1000
@@ -154,6 +156,7 @@ export function createMovements (bot) {
   // It has no moves for getting out of deep water either, so add them. And
   // it can't dig while swimming (it waits to be standing on something first,
   // forever), so don't plan any digging from deep water.
+  const nearJunk = junkWithinReach(bot)
   const getNeighbors = movements.getNeighbors.bind(movements)
   movements.getNeighbors = (node) => {
     const moves = neighborsOf(node).filter((move) => movements.getBlock(move, 0, -1, 0).type !== magma)
@@ -166,6 +169,7 @@ export function createMovements (bot) {
     return moves.filter((move) => {
       if (stuckSteps.size > 0 && (stuckSteps.get(stepKey(node, move)) > Date.now() || stuckSteps.get(`>${cell(move)}`) > Date.now())) return false
       if (cutsLavaCorner(node, move) || overOpenCorner(node, move)) return false
+      if (nearJunk(move)) move.cost += JUNK_COST
       if (besideLava(move)) move.cost += move.y < node.y ? LANDING_BESIDE_LAVA_COST : lavaRound(move) ? LAVA_AT_OUR_FEET_COST : BESIDE_LAVA_COST
       const floating = floatingFloor(move)
       if (floating) move.cost += FLOATING_FLOOR_COST

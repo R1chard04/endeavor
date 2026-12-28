@@ -40,7 +40,7 @@ export async function craft (bot, itemName, times, { signal, log = () => {} } = 
       if (inGrid) await clearGrid(bot)
       // What we make needs somewhere to go. (With every slot taken, two blaze
       // powder vanished, and it went back to the Nether for another rod.)
-      if (bot.inventory.emptySlotCount() === 0) await tossJunk(bot)
+      if (bot.inventory.emptySlotCount() === 0) await tossJunk(bot, { dig: true, force: true, signal })
       const before = countItem(bot, itemName)
       try {
         await bot.craft(recipe, 1, recipe.requiresTable ? table : null)

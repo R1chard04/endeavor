@@ -97,7 +97,7 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
     // chest to empty into, and failed at once on every block in sight
     // ("There are no defined chest locations!"). Make room first.
     if (bot.inventory.emptySlotCount() === 0) {
-      const tossed = await tossJunk(bot)
+      const tossed = await tossJunk(bot, { dig: true, force: true, signal })
       if (tossed > 0) log(`Inventory full: threw away ${tossed} junk`)
       if (bot.inventory.emptySlotCount() === 0) throw new Error('My inventory is full, and none of it is junk')
     }
@@ -144,7 +144,7 @@ export async function collect (bot, gather, items, count, { signal, log = () => 
     } else {
       skipped.add(block.position.toString())
     }
-    await tidyUp(bot, log) // mining is where the junk comes from
+    await tidyUp(bot, log, { signal }) // mining is where the junk comes from
   }
 }
 
@@ -225,7 +225,7 @@ export async function approach (bot, target, { signal, log = () => {}, near = FA
       }
       if (bot.entity.position.distanceTo(target) < from.distanceTo(target) - 1) {
         moved = true
-        await tidyUp(bot, log) // a leg of tunnel's worth of stone
+        await tidyUp(bot, log, { toward: target, signal }) // a leg of tunnel's worth of stone
         break
       }
     }

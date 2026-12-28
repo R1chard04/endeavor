@@ -1,3 +1,4 @@
+import { isOurJunk } from './skills/drops.js'
 import { touchesLava } from './skills/lava.js'
 
 // Extra logging for finding out what went wrong (ENDEAVOR_DEBUG_FIGHT=1; the live tests turn it on).
@@ -16,6 +17,7 @@ export function logFights (bot, log) {
     log(`fight: ${mob.name} died`)
   })
   bot.on('playerCollect', (collector, item) => {
+    if (collector === bot.entity && isOurJunk(bot, item)) log(`junk: picked my ${item.getDroppedItem?.()?.count ?? ''} ${item.getDroppedItem?.()?.name ?? 'junk'} back up, from ${item.position} (I'm at ${bot.entity.position})`)
     if (collector !== bot.entity || !killedAt) return
     log(`fight: picked up ${item.getDroppedItem?.()?.name ?? 'something'}, ${((Date.now() - killedAt) / 1000).toFixed(1)}s after the kill`)
   })

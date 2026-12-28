@@ -47,6 +47,7 @@ import { touchesLava, mightCome, lavaComes, wayOut, walkOut } from '../skills/la
 const { goals } = pathfinderPkg
 const CHECK_EVERY_MS = 500
 const HOUSEKEEPING_MS = 3000
+const TIDY_NOWHERE_MS = 90_000
 const TIDY_EVERY_MS = 30_000 // (mining also throws junk away as it goes; this is for the rest)
 const IGNORE_UNREACHABLE_MS = 30_000 // leave a mob we couldn't reach alone this long
 const FIGHT_RANGE = 8 // attack hostile mobs this close
@@ -248,30 +249,21 @@ export class Reflexes {
     const hungry = bot.food <= HUNGRY || (bot.food < TOPPED_UP && bot.health < 20)
     if (hungry && bestFood(bot)) return { name: 'eat', priority: 50, run: () => eat(bot) }
 
-    // At most once a minute: if the junk lands within reach and we pick it
-    // back up, this would otherwise loop.
-    if (needsTidying(bot, { busy: this.tasks.busy }) && Date.now() - this.lastTidyAt > TIDY_EVERY_MS && !bot.currentWindow) {
-      return { name: 'throw away junk', priority: 20, run: (s) => this.tidy(s) }
+    // Not over and over: there may be nowhere to throw it just here.
+    const { busy } = this.tasks
+    if (needsTidying(bot, { busy }) && Date.now() - this.lastTidyAt > TIDY_EVERY_MS && !bot.currentWindow) {
+      return { name: 'throw away junk', priority: 20, run: (s) => this.tidy(s, busy) }
     }
     return null
   }
 
-  async tidy (signal) {
-    const bot = this.bot
+  // `busy`: we were out on a job. Then it may dig a pocket to throw it in; not
+  // while just standing about, at someone's place maybe.
+  async tidy (signal, busy) {
     this.lastTidyAt = Date.now()
-    const spot = bot.entity.position.clone()
-    const tossed = await tossJunk(bot)
-    this.log(`Inventory nearly full: threw away ${tossed} junk blocks`)
-    // Dropped items can't be picked up for 2 seconds. Get clear of them by
-    // then, or (in a tunnel especially) we'd walk straight back over them.
-    const timer = setTimeout(() => bot.pathfinder.stop(), 4000)
-    try {
-      await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNear(spot.x, spot.y, spot.z, 5)))
-    } catch {
-      signal?.throwIfAborted()
-    } finally {
-      clearTimeout(timer)
-    }
+    const tossed = await tossJunk(this.bot, { dig: busy, signal })
+    if (tossed === 0) this.lastTidyAt += TIDY_NOWHERE_MS // (no use asking again just yet)
+    this.log(tossed > 0 ? `Inventory nearly full: threw away ${tossed} junk blocks` : "Inventory nearly full, but any junk I threw away here I'd pick straight back up: keeping it for now")
   }
 
   // Keep fighting until nothing hostile (that we can reach) is close.

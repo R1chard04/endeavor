@@ -24,10 +24,81 @@ export function leftLying (bot, item) {
   return (outOfReach.get(bot)?.get(item.id) ?? 0) > Date.now()
 }
 
-/** Items on the ground within `radius` of a spot, except ones we couldn't get to. `names`: only these. */
+// What we threw away ourselves (see throwing.js), so as not to go and pick it up again.
+const thrownAway = new WeakMap() // bot -> { items: Map(item entity -> thrown at), landing: [{ spot, until }], throws: how many times }
+const IN_THE_AIR_MS = 2500
+const THROWN_FROM = 1.32 // blocks above our feet
+const SAME_SPOT = 0.6
+// How near an item we'd have to stand to pick it up.
+const PICKED_UP_ACROSS = 1.425
+const PICKED_UP_BELOW = 0.75
+const PICKED_UP_ABOVE = 2.3
+const CELLS_KEPT_MS = 1000
+
+// Where our junk lies, or is about to. (The way on is planned as soon as
+// we've thrown it: still in the air then, it was only in our way right here,
+// and the next step went past where it came down.)
+const junkSpots = (bot) => {
+  const junk = thrownAway.get(bot)
+  if (!junk) return []
+  const now = Date.now()
+  junk.landing = junk.landing.filter((l) => l.until > now)
+  for (const e of junk.items.keys()) if (e.isValid === false || bot.entities[e.id] !== e) junk.items.delete(e)
+  const lying = [...junk.items].filter(([, since]) => now - since > IN_THE_AIR_MS)
+  return [...junk.landing.map((l) => l.spot), ...lying.map(([e]) => e.position)]
+}
+
+/** Did we throw this item away ourselves? */
+export function isOurJunk (bot, item) {
+  return thrownAway.get(bot)?.items.has(item) ?? false
+}
+
+/**
+ * From now on, items with these names that start out from our hands are ones
+ * we threw away. Returns how to stop.
+ * @param lands - where they'll come down, if anywhere
+ */
+export function watchThrown (bot, names, lands = null) {
+  if (!thrownAway.has(bot)) thrownAway.set(bot, { items: new Map(), landing: [], throws: 0 })
+  const junk = thrownAway.get(bot)
+  junk.throws++
+  if (lands) junk.landing.push({ spot: lands, until: Date.now() + IN_THE_AIR_MS })
+  const onItem = (e) => {
+    if (e.position.distanceTo(bot.entity.position.offset(0, THROWN_FROM, 0)) > SAME_SPOT) return
+    if (names.includes(e.getDroppedItem?.()?.name)) junk.items.set(e, Date.now())
+  }
+  bot.on('itemDrop', onItem)
+  return () => bot.removeListener('itemDrop', onItem)
+}
+
+/** A test for the pathfinder: standing in this block, would we pick up junk we threw away? */
+export function junkWithinReach (bot) {
+  let cells = new Set()
+  let since = 0
+  let throws = 0
+  return ({ x, y, z }) => {
+    const now = thrownAway.get(bot)?.throws ?? 0
+    if (Date.now() - since > CELLS_KEPT_MS || now !== throws) {
+      since = Date.now()
+      throws = now
+      cells = new Set()
+      for (const p of junkSpots(bot)) {
+        for (let cx = Math.floor(p.x) - 2; cx <= Math.floor(p.x) + 2; cx++) {
+          for (let cz = Math.floor(p.z) - 2; cz <= Math.floor(p.z) + 2; cz++) {
+            if (Math.abs(cx + 0.5 - p.x) >= PICKED_UP_ACROSS || Math.abs(cz + 0.5 - p.z) >= PICKED_UP_ACROSS) continue
+            for (let cy = Math.ceil(p.y - PICKED_UP_ABOVE); cy <= p.y + PICKED_UP_BELOW; cy++) cells.add(`${cx},${cy},${cz}`)
+          }
+        }
+      }
+    }
+    return cells.size > 0 && cells.has(`${x},${y},${z}`)
+  }
+}
+
+/** Items on the ground within `radius` of a spot, except ones we couldn't get to or threw away. `names`: only these. */
 export function dropsNear (bot, spot, radius, names = null) {
   return Object.values(bot.entities).filter((e) => e.name === 'item' && e.isValid !== false &&
-    e.position.distanceTo(spot) <= radius && !leftLying(bot, e) &&
+    e.position.distanceTo(spot) <= radius && !leftLying(bot, e) && !isOurJunk(bot, e) &&
     (!names || names.includes(e.getDroppedItem?.()?.name)))
 }
 

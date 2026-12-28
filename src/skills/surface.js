@@ -137,7 +137,7 @@ async function climbUp (bot, top, until, signal, log) {
     if (stuck() && await digOut(bot, { signal, log })) await walk(bot, goal(), THINK_MS, signal)
     if (stuck()) await walk(bot, goal(), THINK_HARDER_MS, signal)
     if (stuck()) return outside(bot)
-    await tidyUp(bot, log) // (a stretch of tunnel's worth of stone)
+    await tidyUp(bot, log, { toward: top, signal }) // (a stretch of tunnel's worth of stone)
   }
   return true
 }

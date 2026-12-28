@@ -21,7 +21,7 @@ export async function explore (bot, { signal, distance = 48 } = {}) {
   const { angle, leg } = nextLeg(bot, distance)
   const heading = { angle, leg, at: Date.now() }
   headings.set(bot, heading)
-  await tidyUp(bot)
+  await tidyUp(bot, undefined, { toward: leg, signal })
   const timer = setTimeout(() => bot.pathfinder.stop(), GIVE_UP_AFTER_MS)
   try {
     await bot.pathfinder.goto(new goals.GoalNearXZ(leg.x, leg.z, 4))

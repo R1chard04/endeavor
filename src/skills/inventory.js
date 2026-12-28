@@ -1,4 +1,6 @@
-// Small helpers for reading the bot's inventory.
+// Small helpers for reading the bot's inventory, and for keeping junk out of it.
+
+import { throwAway } from './throwing.js'
 
 /** How many of these items the bot holds, e.g. countItem(bot, 'oak_log') or countItem(bot, ['oak_log', 'birch_log']). */
 export function countItem (bot, names) {
@@ -51,6 +53,7 @@ const MIN_FREE_SLOTS = 12
 // than 12 free, and every bit of tuff it picked up made it start its search
 // for sheep over again, every 30 seconds.)
 const HARDLY_ANY_ROOM = 2
+const NEARLY_FULL = 4 // free slots: before it comes to that, it's worth digging a hole for the junk
 
 /** What to throw away from a list of items, as [{ name, count }]. */
 export function junkToToss (items) {
@@ -83,28 +86,25 @@ export function needsTidying (bot, { busy = false } = {}) {
 }
 
 /**
- * Throw junk away as we go, behind us: mined stone and such is no use to us,
- * and every kind of it takes up a slot of its own.
+ * Throw junk away as we go: mined stone and such is no use to us, and every
+ * kind of it takes up a slot of its own. Only where it won't come straight
+ * back (see throwing.js): if that isn't here, we keep it for now, and once
+ * we're nearly out of room we dig a pocket to throw it in.
+ * @param opts.toward - where we're going: not in front of us
  */
-export async function tidyUp (bot, log = () => {}) {
+export async function tidyUp (bot, log = () => {}, { toward, signal } = {}) {
   if (junkToToss(bot.inventory.items()).length === 0) return
-  const tossed = await tossJunk(bot, { behind: true }).catch(() => 0)
+  const dig = bot.inventory.emptySlotCount() < NEARLY_FULL
+  const tossed = await tossJunk(bot, { toward, dig, signal }).catch(() => { signal?.throwIfAborted(); return 0 })
   if (tossed > 0) log(`Threw away ${tossed} junk`)
 }
 
 /**
- * Throw the junk away. Aim up so it lands out of reach: dropped at our feet,
- * we'd just pick it up again. With `behind`, throw it back the way we came,
- * not ahead where we're going. Returns how many items went.
+ * Throw the junk away. Returns how many items went: 0 if there's nowhere to
+ * throw it that we wouldn't pick it straight up again. Options: throwAway's.
  */
-export async function tossJunk (bot, { behind = false } = {}) {
-  await bot.look(bot.entity.yaw + (behind ? Math.PI : 0), 0.6, true) // about 35 degrees up
-  let tossed = 0
-  for (const { name, count } of junkToToss(bot.inventory.items())) {
-    await bot.toss(bot.registry.itemsByName[name].id, null, count)
-    tossed += count
-  }
-  return tossed
+export function tossJunk (bot, opts = {}) {
+  return throwAway(bot, () => junkToToss(bot.inventory.items()), opts)
 }
 
 /** "3 Oak Log, 1 Wooden Pickaxe", for chat. */

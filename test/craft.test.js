@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import minecraftData from 'minecraft-data'
+import { Vec3 } from 'vec3'
 import { craft } from '../src/skills/craft.js'
 import { countItem } from '../src/skills/inventory.js'
 import { MC_VERSION } from '../src/config.js'
@@ -28,7 +29,10 @@ function fakeBot (items, craftOnce, { free = () => 30 } = {}) {
       }
     },
     _syncWindow: async () => {},
-    entity: { yaw: 0 },
+    entity: { yaw: 0, position: new Vec3(0.5, 64, 0.5), onGround: true },
+    game: { dimension: 'overworld' },
+    entities: {},
+    blockAt: (pos) => ({ position: pos, name: pos.y < 64 ? 'stone' : 'air', boundingBox: pos.y < 64 ? 'block' : 'empty' }), // out in the open
     look: async () => {},
     toss: async (id) => { inv.set(registry.items[id].name, 0) },
     recipesFor: () => [{ requiresTable: false, result: { count: 4 } }],
