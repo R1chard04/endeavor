@@ -46,6 +46,14 @@ const BODY_HALF = 2.5 // the body is a box 5 blocks across and 3 high
 const BODY_HEIGHT = 3
 const STAND_OFF = 4.5 // blocks from the middle of the portal: right by its body
 const WAIT_OFF = 12 // coming down, it hits hard whatever's near where it lands
+// Until then, further off: each time round it either comes down to land or
+// goes for someone, and the further they are from the middle, the less often
+// it goes for them (0.9 times a landing at 38 blocks, 1.5 at 12, measured).
+// But not out among the pillars, 42 blocks out: it had lost sight of us behind
+// one there, and went on looking for minutes instead of landing.
+const WAIT_FAR_OFF = 26
+const GIVE_OR_TAKE = 4
+const CANT_SEE_US_MS = 15_000
 const SIDE = 130 * Math.PI / 180 // how far round from its face to stand
 const TO_BE_SURE = 0.2 // we never stand quite where we mean to
 const RIM_COST = 8 // blocks of walking
@@ -173,6 +181,22 @@ export function fountain (bot) {
   return spots
 }
 
+/**
+ * Where to wait while it's in the air: well off as it circles, then closer
+ * once it's coming down to land (it's up again in 5 seconds if there's nobody
+ * near). Null if we're fine where we are.
+ * @param opts.hidden - it's after us, but can't seem to find us
+ */
+export function placeToWait (bot, phase, { hidden = false } = {}) {
+  const middle = new Vec3(0.5, bot.entity.position.y, 0.5)
+  const comingDown = phase === PHASE.approaching || phase === PHASE.landing
+  const off = comingDown || hidden ? WAIT_OFF : WAIT_FAR_OFF
+  const out = across(bot.entity.position, middle)
+  if (Math.abs(out - off) <= GIVE_OR_TAKE) return null
+  const way = out < 0.5 ? new Vec3(1, 0, 0) : bot.entity.position.minus(middle).scaled(1 / out)
+  return middle.plus(way.scaled(off))
+}
+
 // How far round from its face a spot is (0: right in front of it).
 function roundFrom (dragon, spot) {
   const face = facing(dragon)
@@ -211,6 +235,7 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
   let going = null // where we're walking to
   let notedAt = 0
   let hits = 0
+  let strafingSince = Date.now()
   const raise = (up) => {
     if (up === shieldUp || (up && !holdingShield(bot))) return
     if (up) bot.activateItem(true)
@@ -275,16 +300,10 @@ export async function slayDragon (bot, { signal, log = () => {}, say = log, time
           hits++
         }
       } else {
-        // In the air: wait by the portal, facing it behind the shield when it comes close.
-        const out = across(bot.entity.position, MIDDLE.offset(0.5, 0, 0.5))
+        // In the air: wait for it to come down, facing it behind the shield when it comes close.
         const close = dragon.position.distanceTo(bot.entity.position) < NEAR
-        if (out < WAIT_OFF - 3 || out > WAIT_OFF + 5) {
-          const away = bot.entity.position.minus(new Vec3(0.5, bot.entity.position.y, 0.5))
-          const way = away.norm() < 0.5 ? new Vec3(1, 0, 0) : away.scaled(1 / Math.hypot(away.x, away.z))
-          walkTo(new Vec3(0.5 + way.x * WAIT_OFF, bot.entity.position.y, 0.5 + way.z * WAIT_OFF))
-        } else {
-          walkTo(null)
-        }
+        if (phase !== PHASE.strafing) strafingSince = Date.now()
+        walkTo(placeToWait(bot, phase, { hidden: Date.now() - strafingSince > CANT_SEE_US_MS }))
         if (close && !going) {
           await watch(bot, dragon.position.offset(0, 1, 0))
           raise(true)

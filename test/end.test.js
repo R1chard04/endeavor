@@ -13,7 +13,7 @@ import { MC_VERSION } from '../src/config.js'
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
 const { pillarRadius, perches, destroyCrystals } = await import('../src/end/crystals.js')
 const { inBreath, clouds, mustLeave, bearBreath, breathCost, GoalClearAir } = await import('../src/end/breath.js')
-const { placeToStand, placeToFight, fountain, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
+const { placeToStand, placeToFight, placeToWait, fountain, partInReach, facing, headNear, clearOfHead, slayDragon, watchForWin, PHASE } = await import('../src/end/dragon.js')
 const { clutchFalls, groundBelow } = await import('../src/skills/clutch.js')
 const { keepEyesDown, meetsEyes, watch } = await import('../src/skills/gaze.js')
 const { across } = await import('../src/util.js')
@@ -165,6 +165,20 @@ test("with its breath in the fountain: goes round to its flank, and nowhere if t
   assert.ok(across(spot, new Vec3(0.5, 0, 0.5)) > 4, `outside: ${spot}`)
   assert.equal(inBreath(bot, spot, [cloud]), false)
   assert.equal(placeToFight(bot, dragon, [{ position: new Vec3(0.5, 59, 0.5), radius: 9 }]), null)
+})
+
+test('waits well off while it circles, comes in when it comes down, and out from behind a pillar if it is looking for us', () => {
+  const out = (x, phase, opts) => {
+    const spot = placeToWait(sittingBot(x, 0.5), phase, opts)
+    return spot && Math.round(across(spot, new Vec3(0.5, 0, 0.5)))
+  }
+  assert.equal(out(12.5, PHASE.circling), 26)
+  assert.equal(out(28.5, PHASE.circling), null, 'near enough')
+  assert.equal(out(26.5, PHASE.approaching), 12)
+  assert.equal(out(14.5, PHASE.landing), null)
+  assert.equal(out(26.5, PHASE.strafing), null)
+  assert.equal(out(26.5, PHASE.strafing, { hidden: true }), 12)
+  assert.equal(out(0.5, PHASE.takingOff), 26, 'right in the middle: any way out')
 })
 
 test('waits while it flies, hits it while it sits, and knows when it is dead', { timeout: 20_000 }, async () => {
