@@ -1,8 +1,8 @@
 // Going through Nether portals, and finding the way back.
 //
-// The bot remembers the portal it used in each dimension, in a small file
-// (.endeavor/state.json), so after a restart in the Nether it still knows
-// where home is.
+// The bot remembers the portal it used in each dimension, for each world, in
+// a small file (.endeavor/state.json), so after a restart in the Nether it
+// still knows where home is.
 
 import pathfinderPkg from 'mineflayer-pathfinder'
 import { Vec3 } from 'vec3'

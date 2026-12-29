@@ -7,7 +7,8 @@ import { EventEmitter } from 'node:events'
 import minecraftData from 'minecraft-data'
 import blockLoader from 'prismarine-block'
 import { Vec3 } from 'vec3'
-import { layout, chooseSite, obsidianFor, buildPortal } from '../src/skills/portal.js'
+import { layout, chooseSite, obsidianFor, buildPortal, hasPortal } from '../src/skills/portal.js'
+import { enterWorld, leaveWorld } from '../src/state.js'
 import { castingSpot, castObsidian, castRatherThanMine, mineObsidianOverLava, lavaOnlyBelow } from '../src/skills/obsidian.js'
 import { findStillWater } from '../src/skills/buckets.js'
 import { MC_VERSION } from '../src/config.js'
@@ -172,6 +173,21 @@ test('builds the frame bottom up, every block resting on or against another, and
   assert.equal(bot.nameAt(inside), 'nether_portal')
   assert.equal(bot.placed.filter(([name]) => name === 'obsidian').length, 10)
   assert.equal(bot.placed.filter(([name]) => name === 'dirt').length, 2, 'two top corners to hold the top row')
+})
+
+test('a portal it built counts from anywhere in that world, but not in another one it joins later', async () => {
+  const elsewhere = Object.assign(fakeBot(), { findBlock: () => null })
+  enterWorld('one')
+  try {
+    await buildPortal(fakeBot({ items: { obsidian: 10, flint_and_steel: 1, dirt: 4 } }))
+    assert.equal(hasPortal(elsewhere), true)
+    enterWorld('two')
+    assert.equal(hasPortal(elsewhere), false)
+    enterWorld('one')
+    assert.equal(hasPortal(elsewhere), true)
+  } finally {
+    leaveWorld()
+  }
 })
 
 test('uses obsidian already in the frame (e.g. a half-built one) and says how many it lacks', async () => {

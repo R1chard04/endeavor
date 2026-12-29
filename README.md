@@ -67,7 +67,7 @@ If something more important comes up, such as nightfall or hunger, it sets the c
 | `!come` | Come to you, level with you: it works out the whole way first, swims as far as it can and builds the rest (a step out of the water, a pillar up to you). If it's short of blocks it says how many it needs and mines dirt (or stone, with a pickaxe) first. If there's no way, it says so without moving. Under water, it comes to the surface above you |
 | `!eat` | Eat something now |
 | `!portal` | Build and light a Nether portal right here. It gets what's missing first: obsidian (made from lava, which needs a diamond pickaxe, a water bucket and a spare bucket) and flint and steel |
-| `!nether` | Go through the Nether portal nearby. It remembers the portal at each end (in `.endeavor/state.json`), so it can find its way back even after a restart (a bed it had to leave somewhere is in there too) |
+| `!nether` | Go through the Nether portal nearby. It remembers the portal at each end (in `.endeavor/state.json`), so it can find its way back even after a restart (a bed it had to leave somewhere is in there too). Each world has its own memory in there: in a new one it starts from the beginning |
 | `!home` | Back to the overworld through the portal it came by (from the End: through the one the dead dragon leaves) |
 | `!rods [n]` | Get blaze rods (default 7): find a fortress and its spawner, and fight the blazes there behind its shield. In the Nether only |
 | `!pearls [n]` | Get ender pearls (default 12) from endermen: it heads for a warped forest, where they crowd, and traps them in a boat if it has one |

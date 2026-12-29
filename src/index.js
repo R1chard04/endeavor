@@ -29,6 +29,7 @@ import { obtain } from './skills/obtain.js'
 import { countItem, inventorySummary } from './skills/inventory.js'
 import { announceBreaks } from './skills/equipment.js'
 import { watchForWin } from './end/dragon.js'
+import { enterWorld, worldId } from './state.js'
 
 const { values: cli } = parseArgs({
   options: {
@@ -87,6 +88,9 @@ function connect () {
   bot.loadPlugin(pathfinder)
   bot.loadPlugin(collectBlockPkg.plugin)
 
+  let world = null
+  bot._client.on('login', (packet) => { world = worldId(packet, `${config.host}:${config.port}`) })
+
   // Talk in game chat and in the terminal. Chat lines max out at 256 characters.
   const say = (text) => {
     log(`[chat] ${text}`)
@@ -96,6 +100,7 @@ function connect () {
   bot.once('spawn', async () => {
     // The world arrives in chunks after spawning; look around only once it's here.
     await bot.waitForChunksToLoad()
+    if (!enterWorld(world, () => bot.time.age)) log("I haven't been in this world before: starting from the beginning")
     fixRegistry(bot.registry)
     fixToolPlugin(bot)
     fixPathfinderStop(bot)

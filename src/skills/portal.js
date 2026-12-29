@@ -8,6 +8,7 @@ import { obtain } from './obtain.js'
 import { collect } from './collect.js'
 import { SCAFFOLDING } from '../movement.js'
 import { waitFor } from '../util.js'
+import { currentWorld } from '../state.js'
 
 export const OBSIDIAN_NEEDED = 10
 const CORNER_BLOCKS = 2
@@ -20,11 +21,11 @@ const BOTTOM_CORNERS = [[0, 0], [3, 0]] // the sides stand on these
 const FACINGS = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const FALLING = new Set(['sand', 'red_sand', 'gravel'])
 
-let builtAt = null // a portal stays where it's built, also after reconnecting
+let builtIn // the world we built a portal in: it stays there, also after reconnecting (but that may be to another world)
 
 /** Is there a portal: one we built, or a lit one nearby? */
 export function hasPortal (bot) {
-  return builtAt !== null || Boolean(bot.findBlock({ matching: bot.registry.blocksByName.nether_portal.id, maxDistance: 64 }))
+  return builtIn === currentWorld() || Boolean(bot.findBlock({ matching: bot.registry.blocksByName.nether_portal.id, maxDistance: 64 }))
 }
 
 /**
@@ -140,7 +141,7 @@ export async function buildPortal (bot, { signal, log = () => {} } = {}) {
   if (!(await waitFor(bot, () => bot.blockAt(inside)?.name === 'nether_portal', 2000))) {
     throw new Error("The portal didn't light: something's wrong with the frame")
   }
-  builtAt = inside
+  builtIn = currentWorld()
   return inside
 }
 
