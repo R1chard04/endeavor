@@ -17,6 +17,7 @@ import { wearingGold } from '../skills/mobs.js'
 import { hunt } from '../skills/hunt.js'
 import { hasBow, arrowsLeft } from '../skills/bow.js'
 import { underground } from '../skills/surface.js'
+import { huntHoglins, hoglinNear, porkNear, porkToCook, fitForHoglins } from '../nether/hoglins.js'
 import { goToNether, goHome, endState } from '../nether/travel.js'
 import { loadState } from '../state.js'
 import { getBlazeRods, leaveSpawner } from '../nether/blaze.js'
@@ -44,7 +45,9 @@ export function hasTool (bot, kind, minTier) {
 const ENOUGH_FOOD = 40
 const PLENTY_OF_FOOD = 160
 const LOW_FOOD = 12
+const TIME_TO_GO_HOME = 24 // in the Nether: the way home can take a while
 const TRY_FOR_PLENTY_MS = 10 * 60_000 // no animals to be found: get on with things for a while
+const HOGLINS_AGAIN_MS = 3 * 60_000
 const TORCHES = 12 // make this many...
 const LOW_TORCHES = 4 // ...when down to fewer than this
 // Stage 6. Twelve eyes of ender take 12 pearls and 6 rods (two powder a
@@ -206,6 +209,15 @@ export function buildGoals (bot, { gather, log, say }) {
       fed = true
     }
   }
+  // A hoglin that's right there is a meal whenever we could do with one; with
+  // little left we go and look for them.
+  const wantsHoglin = () => {
+    if (!inNether()) return false
+    if (porkToCook(bot)) return true
+    if (!fitForHoglins(bot)) return false
+    const food = foodSupply(bot)
+    return food < ENOUGH_FOOD || (food < PLENTY_OF_FOOD && porkNear(bot)) || (food < PLENTY_OF_FOOD / 2 && hoglinNear(bot) !== null)
+  }
   const blocksForNether = stocked(() => coverBlocks(bot), NETHER_BLOCKS)
   const foodForNether = stocked(() => foodSupply(bot), NETHER_FOOD)
   const blocksForEnd = stocked(() => coverBlocks(bot), END_BLOCKS)
@@ -241,9 +253,15 @@ export function buildGoals (bot, { gather, log, say }) {
       timeLimitMs: PORTAL_LIMIT_MS
     },
     {
-      // Nothing worth eating in the Nether (hoglins fight back): home for more.
+      name: 'hunt hoglins for food',
+      isDone: () => !wantsHoglin(),
+      run: (signal) => huntHoglins(bot, gather, opts(signal)),
+      retryAfterMs: HOGLINS_AGAIN_MS
+    },
+    {
+      // No hoglins to be had: home for more.
       name: 'go home for food',
-      isDone: () => !inNether() || foodSupply(bot) >= LOW_FOOD,
+      isDone: () => !inNether() || foodSupply(bot) >= TIME_TO_GO_HOME,
       run: leaveNether
     },
     {

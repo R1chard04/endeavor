@@ -1,0 +1,24 @@
+{
+  "world": "flat", "setup": "nether-arena",
+  "about": "Two steaks left in the Nether, and a hoglin about: hunts it, picks up the meat and cooks it with the coal it has",
+  "steps": [
+    { "console": "execute in minecraft:the_nether run kill @e[type=minecraft:item]" },
+    { "console": "clear Endeavor minecraft:cooked_beef" },
+    { "console": "give Endeavor minecraft:cooked_beef 2" },
+    { "console": "give Endeavor minecraft:coal 8" },
+    { "console": "give Endeavor minecraft:furnace" },
+    { "console": "give Endeavor minecraft:iron_sword" },
+    { "console": "effect give Endeavor minecraft:instant_health 1 5 true" },
+    { "console": "effect give Endeavor minecraft:saturation 1 10 true" },
+    { "console": "execute in minecraft:the_nether run summon minecraft:hoglin 12.5 100 0.5" },
+    { "wait": 1 },
+    { "markLog": true },
+    { "chat": "!auto" },
+    { "trace": 100, "every": 5, "untilLog": "Next: (?!hunt hoglins)" },
+    { "chat": "!stop" },
+    { "wait": 1 },
+    { "check": "went for it", "inLog": "hunt hoglins for food" },
+    { "check": "has cooked porkchops", "console": "execute if items entity Endeavor container.* minecraft:cooked_porkchop", "expect": "Test passed" },
+    { "check": "survived", "health": 8 }
+  ]
+}

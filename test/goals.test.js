@@ -29,6 +29,8 @@ function fakeBot ({ items = {}, dimension = 'overworld' } = {}) {
     game: { dimension },
     time: { timeOfDay: 6000, time: 6000 },
     food: 20,
+    entities: {},
+    health: 20,
     entity: { position: new Vec3(0, 64, 0) },
     blockAt: () => null,
     inventory: {
@@ -112,8 +114,35 @@ test('in the Nether, the overworld goals wait (a used-up torch is no reason to l
   assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, torch: 0, iron_sword: 0 } })), 'make 7 blaze rods')
 })
 
-test('low on food in the Nether: home for more', () => {
-  assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...READY, cooked_beef: 1 } })), 'go home for food')
+test('low on food in the Nether: hoglins, or else home for more', () => {
+  const low = fakeBot({ dimension: 'the_nether', items: { ...READY, cooked_beef: 2 } })
+  assert.equal(next(low), 'hunt hoglins for food')
+  assert.equal(next(low, ['hunt hoglins for food']), 'go home for food')
+  low.health = 8
+  assert.equal(next(low), 'go home for food', 'not up to fighting one')
+  // Still a bit left: looks for hoglins, but doesn't go all the way home yet.
+  const some = fakeBot({ dimension: 'the_nether', items: { ...READY, cooked_beef: 4 } })
+  assert.equal(next(some), 'hunt hoglins for food')
+  assert.equal(next(some, ['hunt hoglins for food']), 'make 7 blaze rods')
+})
+
+test("a hoglin that's right there: gets it if it could do with some more food", () => {
+  const near = (beef, extra = {}) => {
+    const bot = fakeBot({ dimension: 'the_nether', items: { ...READY, cooked_beef: beef } })
+    bot.entities = { 7: { id: 7, name: 'hoglin', position: new Vec3(20, 64, 0), metadata: [], ...extra } }
+    return bot
+  }
+  assert.equal(next(near(9)), 'hunt hoglins for food')
+  assert.equal(next(near(12)), 'make 7 blaze rods', 'plenty left')
+  assert.equal(next(near(9, { position: new Vec3(50, 64, 0) })), 'make 7 blaze rods', 'too far off')
+  const baby = []
+  baby[registry.entitiesByName.hoglin.metadataKeys.indexOf('baby')] = true
+  assert.equal(next(near(9, { metadata: baby })), 'make 7 blaze rods', 'a little one gives nothing')
+  const meat = { name: 'item', position: new Vec3(5, 64, 0), getDroppedItem: () => ({ name: 'porkchop', count: 3 }) }
+  assert.equal(next(near(18, meat)), 'hunt hoglins for food', 'one it has killed: picks up the meat')
+  const pork = { ...READY, cooked_beef: 18, porkchop: 3 }
+  assert.equal(next(fakeBot({ dimension: 'the_nether', items: { ...pork, coal: 2, furnace: 1 } })), 'hunt hoglins for food', 'cooks what it got')
+  assert.equal(next(fakeBot({ dimension: 'the_nether', items: pork })), 'make 7 blaze rods', 'nothing to cook it with: raw will do')
 })
 
 test("powder and eyes of ender count toward what they're made of", () => {
