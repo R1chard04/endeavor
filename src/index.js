@@ -30,6 +30,7 @@ import { countItem, inventorySummary } from './skills/inventory.js'
 import { announceBreaks } from './skills/equipment.js'
 import { watchForWin } from './end/dragon.js'
 import { enterWorld, worldId } from './state.js'
+import { watchDeaths, fetchThings } from './survival/belongings.js'
 
 const { values: cli } = parseArgs({
   options: {
@@ -89,7 +90,11 @@ function connect () {
   bot.loadPlugin(collectBlockPkg.plugin)
 
   let world = null
-  bot._client.on('login', (packet) => { world = worldId(packet, `${config.host}:${config.port}`) })
+  let simulationDistance // in chunks: how far around us the world is running
+  bot._client.on('login', (packet) => {
+    world = worldId(packet, `${config.host}:${config.port}`)
+    simulationDistance = packet.simulationDistance
+  })
 
   // Talk in game chat and in the terminal. Chat lines max out at 256 characters.
   const say = (text) => {
@@ -175,6 +180,7 @@ function connect () {
     })
 
     bot.on('chat', createCommandHandler(bot, { gather, tasks, brain, config, log, say, setAuto, afterJob, stayUp: () => bedtime.stayUpTonight() }))
+    const belongings = watchDeaths(bot, { simulationDistance, log, say })
     let died = false
     bot.on('death', () => {
       say('I died!')
@@ -183,9 +189,13 @@ function connect () {
     })
     // Mineflayer respawns automatically; 'spawn' fires again when it does.
     // (It also fires on going through a portal: carry on with the job then.)
-    bot.on('spawn', () => {
-      if (died && state.auto) playOnMyOwn()
+    bot.on('spawn', async () => {
+      if (!died) return
       died = false
+      const lostThings = await belongings.settle()
+      if (died || (tasks.current && !tasks.current.reflex)) return // (died again, or was told to do something)
+      if (state.auto) playOnMyOwn() // (that starts with getting them back)
+      else if (lostThings) tasks.run('get my things back', (signal) => fetchThings(bot, { signal, log, say }))
     })
 
     const { x, y, z } = bot.entity.position.floored()

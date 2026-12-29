@@ -23,6 +23,7 @@ import { getEnderPearls } from '../nether/pearls.js'
 import { openEndPortal, goToEnd } from '../end/stronghold.js'
 import { destroyCrystals } from '../end/crystals.js'
 import { slayDragon, leaveEnd } from '../end/dragon.js'
+import { shouldFetch, fetchThings } from '../survival/belongings.js'
 
 const TIERS = ['wooden', 'stone', 'golden', 'copper', 'iron', 'diamond', 'netherite']
 const TIER_RANK = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
@@ -209,6 +210,13 @@ export function buildGoals (bot, { gather, log, say }) {
   }
 
   return [
+    {
+      // Died, and dropped everything: before anything else, or it's gone.
+      name: 'get my things back',
+      isDone: () => !shouldFetch(bot),
+      run: (signal) => fetchThings(bot, { signal, log, say }),
+      timeLimitMs: PORTAL_LIMIT_MS
+    },
     {
       // Nothing worth eating in the Nether (hoglins fight back): home for more.
       name: 'go home for food',
