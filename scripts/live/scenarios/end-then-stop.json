@@ -8,6 +8,7 @@
     { "console": "time set 1000" },
     { "console": "gamemode spectator Tester" },
     { "console": "execute in minecraft:the_end run tp Tester 40.5 80 0.5" },
+    { "wait": 5 },
     { "console": "execute in minecraft:the_end run fill 36 70 -4 44 70 4 minecraft:bedrock" },
     { "console": "execute in minecraft:the_end run fill 36 71 -4 44 75 4 minecraft:air" },
     { "console": "execute in minecraft:the_end run tp Endeavor 37.5 71 0.5" },
