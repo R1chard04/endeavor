@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import minecraftData from 'minecraft-data'
+import { Vec3 } from 'vec3'
 import { getFood } from '../src/skills/food.js'
 import { isNamed } from '../src/skills/hunt.js'
 import { MC_VERSION } from '../src/config.js'
@@ -25,7 +26,22 @@ test('hunts whatever food animal is about, not just cows', async () => {
   assert.equal(kind, 'hunt')
   for (const animal of ['cow', 'pig', 'sheep', 'chicken', 'rabbit']) assert.ok(animals.includes(animal), animal)
   assert.deepEqual(meats.sort(), ['beef', 'chicken', 'mutton', 'porkchop', 'rabbit'])
-  assert.equal(count, 4)
+  assert.equal(count, 8)
+})
+
+test('a few pieces of meat, and more animals right here: those first, then cook it all together', async () => {
+  const pig = { name: 'pig', position: new Vec3(10, 64, 0), metadata: [] }
+  const where = { entity: { position: new Vec3(0, 64, 0) }, entities: { 1: pig }, food: 18 }
+  const does = async (items, more = {}) => {
+    const deps = spy()
+    await getFood({ ...fakeBot(items), ...where, ...more }, {}, {}, deps)
+    return [deps.calls[0][0], deps.calls[0].at(-1)]
+  }
+  assert.deepEqual(await does({ beef: 3 }), ['hunt', 5])
+  assert.deepEqual(await does({ beef: 3, porkchop: 5 }), ['cook', 3], 'a furnace load')
+  assert.deepEqual(await does({ beef: 3 }, { food: 6 }), ['cook', 3], 'hungry, with nothing else to eat')
+  assert.deepEqual(await does({ beef: 3, cooked_beef: 2 }, { food: 6 }), ['hunt', 5], 'hungry, but it has something')
+  assert.deepEqual(await does({ beef: 3 }, { entities: {} }), ['cook', 3], 'no more about')
 })
 
 test('cooks the raw meat it has, whatever kind it is', async () => {

@@ -16,6 +16,7 @@ import { coverBlocks } from '../skills/cover.js'
 import { wearingGold } from '../skills/mobs.js'
 import { hunt } from '../skills/hunt.js'
 import { hasBow, arrowsLeft } from '../skills/bow.js'
+import { underground } from '../skills/surface.js'
 import { goToNether, goHome, endState } from '../nether/travel.js'
 import { loadState } from '../state.js'
 import { getBlazeRods, leaveSpawner } from '../nether/blaze.js'
@@ -36,8 +37,14 @@ export function hasTool (bot, kind, minTier) {
   })
 }
 
-const ENOUGH_FOOD = 40 // hunger points, about 5 steaks
+// Food, in hunger points (a steak is 8). A few steaks before anything else,
+// then plenty: there's lots of it on the surface, and none where it spends
+// most of its time. Down to half of that, it gets more. (Deep underground,
+// where that means climbing all the way up, once it's down to a few steaks.)
+const ENOUGH_FOOD = 40
+const PLENTY_OF_FOOD = 160
 const LOW_FOOD = 12
+const TRY_FOR_PLENTY_MS = 10 * 60_000 // no animals to be found: get on with things for a while
 const TORCHES = 12 // make this many...
 const LOW_TORCHES = 4 // ...when down to fewer than this
 // Stage 6. Twelve eyes of ender take 12 pearls and 6 rods (two powder a
@@ -183,6 +190,22 @@ export function buildGoals (bot, { gather, log, say }) {
       return had
     }
   }
+  let fed = false
+  const plentyOfFood = () => {
+    const food = foodSupply(bot)
+    fed = food >= PLENTY_OF_FOOD || (fed && food >= PLENTY_OF_FOOD / 2)
+    return fed || (food >= ENOUGH_FOOD && underground(bot))
+  }
+  const getPlenty = async (signal) => {
+    try {
+      await getFood(signal)
+    } catch (err) {
+      signal?.throwIfAborted()
+      if (foodSupply(bot) < PLENTY_OF_FOOD / 2) throw err
+      log(`That will have to do for now: ${err.message}`)
+      fed = true
+    }
+  }
   const blocksForNether = stocked(() => coverBlocks(bot), NETHER_BLOCKS)
   const foodForNether = stocked(() => foodSupply(bot), NETHER_FOOD)
   const blocksForEnd = stocked(() => coverBlocks(bot), END_BLOCKS)
@@ -254,6 +277,7 @@ export function buildGoals (bot, { gather, log, say }) {
     overworld(milestone('a stone sword', () => hasTool(bot, 'sword', 'stone'), get('stone_sword'))),
     overworld({ name: 'stock up on food', isDone: () => foodSupply(bot) >= (atStronghold() ? LOW_FOOD : ENOUGH_FOOD), run: getFood }),
     overworld(milestone('a bed', () => (hasBed(bot) && !bedLeftBehind(bot)) || Boolean(endState().bed), makeBed)),
+    overworld({ name: 'gather plenty of food', isDone: () => atStronghold() || plentyOfFood(), run: getPlenty, retryAfterMs: TRY_FOR_PLENTY_MS }),
 
     // Stage 4: iron. Torches first, since iron means going underground.
     overworld({

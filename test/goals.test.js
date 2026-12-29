@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import minecraftData from 'minecraft-data'
+import { Vec3 } from 'vec3'
 import { MC_VERSION } from '../src/config.js'
 
 process.env.ENDEAVOR_STATE = join(mkdtempSync(join(tmpdir(), 'endeavor-test-')), 'state.json')
@@ -18,7 +19,7 @@ const registry = minecraftData(MC_VERSION)
 const KIT = {
   wooden_pickaxe: 1, stone_pickaxe: 1, iron_pickaxe: 1, diamond_pickaxe: 1, stone_sword: 1, iron_sword: 1,
   red_bed: 1, torch: 10, water_bucket: 1, flint_and_steel: 1,
-  iron_helmet: 1, iron_chestplate: 1, iron_leggings: 1, iron_boots: 1, shield: 1, cooked_beef: 6
+  iron_helmet: 1, iron_chestplate: 1, iron_leggings: 1, iron_boots: 1, shield: 1, cooked_beef: 20
 }
 
 function fakeBot ({ items = {}, dimension = 'overworld' } = {}) {
@@ -28,7 +29,8 @@ function fakeBot ({ items = {}, dimension = 'overworld' } = {}) {
     game: { dimension },
     time: { timeOfDay: 6000, time: 6000 },
     food: 20,
-    entity: { position: { x: 0, y: 64, z: 0 } },
+    entity: { position: new Vec3(0, 64, 0) },
+    blockAt: () => null,
     inventory: {
       items: () => Object.entries(all).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count })),
       slots: {}
@@ -39,17 +41,64 @@ function fakeBot ({ items = {}, dimension = 'overworld' } = {}) {
   }
 }
 
-const next = (bot) => buildGoals(bot, { gather: {}, log: () => {}, say: () => {} }).find((g) => !g.isDone())?.name ?? null
+/** `failed`: goals it has just tried, and leaves for a while. */
+const next = (bot, failed = []) => buildGoals(bot, { gather: {}, log: () => {}, say: () => {} }).find((g) => !failed.includes(g.name) && !g.isDone())?.name ?? null
 
 test('readies the Nether trip first: gold to wear, a boat, blocks, food', () => {
   assert.equal(next(fakeBot()), 'make golden boots')
   assert.equal(next(fakeBot({ items: { golden_boots: 1 } })), 'make a boat')
   assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1 } })), 'gather blocks for the Nether')
-  assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 64 } })), 'stock up on food for the Nether')
-  assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 8 } })), 'go to the Nether')
+  assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 64 } })), 'go to the Nether')
+  // Not enough animals about for plenty: this much at least.
+  assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 6 } }), ['gather plenty of food']), 'stock up on food for the Nether')
+  assert.equal(next(fakeBot({ items: { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 8 } }), ['gather plenty of food']), 'go to the Nether')
 })
 
-const READY = { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 8 }
+test('a few steaks first, then a bed, then plenty of food: 20 steaks, and more once half of that is gone', () => {
+  assert.equal(next(fakeBot({ items: { cooked_beef: 4, red_bed: 0 } })), 'stock up on food')
+  assert.equal(next(fakeBot({ items: { cooked_beef: 5, red_bed: 0 } })), 'make a bed')
+  assert.equal(next(fakeBot({ items: { cooked_beef: 5, torch: 0 } })), 'gather plenty of food')
+  assert.equal(next(fakeBot({ items: { cooked_beef: 19, torch: 0 } })), 'gather plenty of food')
+  assert.equal(next(fakeBot({ items: { cooked_beef: 20, torch: 0 } })), 'make torches')
+  const bot = fakeBot({ items: { cooked_beef: 20, torch: 0 } })
+  const goals = buildGoals(bot, { gather: {}, log: () => {}, say: () => {} })
+  const with_ = (beef) => { bot.inventory = fakeBot({ items: { cooked_beef: beef, torch: 0 } }).inventory; return goals.find((g) => !g.isDone())?.name }
+  assert.deepEqual([20, 14, 10, 9, 12, 20].map(with_), ['make torches', 'make torches', 'make torches', 'gather plenty of food', 'gather plenty of food', 'make torches'])
+})
+
+test('deep down in a mine: only up again for food once there are just a few steaks left', () => {
+  const mine = (beef) => {
+    const bot = fakeBot({ items: { cooked_beef: beef, torch: 0 } })
+    // Solid ground up to y = 63, but for the tunnel it's in at y = 10.
+    bot.game.minY = -64
+    bot.game.height = 384
+    bot.entity.position = new Vec3(0.5, 10, 0.5)
+    bot.blockAt = (p) => {
+      const open = p.y > 63 || (p.y >= 10 && p.y <= 11)
+      return { name: open ? 'air' : 'stone', boundingBox: open ? 'empty' : 'block', position: p.floored() }
+    }
+    return bot
+  }
+  assert.equal(next(mine(6)), 'make torches')
+  assert.equal(next(mine(4)), 'stock up on food')
+})
+
+test('no animals to be found: carries on with what it has, if that is a fair amount', async () => {
+  const bot = fakeBot({ items: { cooked_beef: 11, torch: 0 } })
+  bot.inventory.emptySlotCount = () => 30
+  Object.assign(bot, { nearestEntity: () => null, on () {}, removeListener () {} })
+  bot.pathfinder = { goto: async () => {}, stop () {}, setGoal () {} }
+  bot.stopDigging = () => {}
+  const goals = buildGoals(bot, { gather: {}, log: () => {}, say: () => {} })
+  const now = () => goals.find((g) => !g.isDone())
+  assert.equal(now().name, 'gather plenty of food')
+  await now().run()
+  assert.equal(now().name, 'make torches')
+  bot.inventory = { ...fakeBot({ items: { cooked_beef: 7, torch: 0 } }).inventory, emptySlotCount: () => 30 }
+  await assert.rejects(now().run(), /couldn't find any animals/)
+})
+
+const READY = { golden_boots: 1, oak_boat: 1, cobblestone: 64, cooked_beef: 20 }
 
 test('in the Nether: blaze rods, then ender pearls, then home', () => {
   assert.equal(next(fakeBot({ dimension: 'the_nether', items: READY })), 'make 7 blaze rods')
@@ -132,7 +181,7 @@ const OFF = { ...READY, blaze_rod: 0, ender_eye: 12 }
 
 test('the End: eyes of ender, blocks, food, then the portal, and in', () => {
   assert.equal(next(fakeBot({ items: { ...OFF, cobblestone: 5 } })), 'gather blocks for the End')
-  assert.equal(next(fakeBot({ items: { ...OFF, cooked_beef: 6 } })), 'stock up on food for the End')
+  assert.equal(next(fakeBot({ items: { ...OFF, cooked_beef: 6 } }), ['gather plenty of food']), 'stock up on food for the End')
   assert.equal(next(fakeBot({ items: OFF })), 'open the End portal')
   knowing({ open: true }, () => assert.equal(next(fakeBot({ items: { ...OFF, ender_eye: 0 } })), 'go to the End'))
   knowing({ open: true }, () => assert.equal(next(fakeBot({ dimension: 'the_end', items: { ...OFF, ender_eye: 0 } })), 'slay the ender dragon'))

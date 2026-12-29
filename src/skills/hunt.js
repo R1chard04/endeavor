@@ -72,7 +72,7 @@ export function isNamed (bot, entity) {
 }
 
 // Baby animals drop nothing, so don't bother.
-function isBaby (bot, entity) {
+export function isBaby (bot, entity) {
   const index = bot.registry.entitiesByName[entity.name]?.metadataKeys?.indexOf('baby')
   return index >= 0 && entity.metadata?.[index] === true
 }
